@@ -285,8 +285,26 @@ if (-not (Test-Path -LiteralPath $EnvPfad -PathType Container)) {
     Write-Befund -Id 'E02' -Status ($(if ($verdaechtig.Count -eq 0) { 'OK' } else { 'SECRET_RISK' })) -Text ("Dateinamen mit möglichem Secret-Muster (≥28 Zeichen am Stück): {0}" -f $verdaechtig.Count)
     foreach ($v in $verdaechtig) { Write-Host ("         {0}" -f (Hide-Geheimnis $v.Name)) -ForegroundColor DarkYellow }
 
-    $combined = @($nurDateien | Where-Object { $_.Name -ieq 'combined.env' })
-    if ($combined.Count -gt 0) { Write-Befund -Id 'E03' -Status 'RISIKO' -Text 'combined.env vorhanden – ist keine Laufzeitquelle (Regel).' }
+    # Sammel-, Klartext- und Sicherungsdateien in env (Befund 09.12.2026: .env, .env.txt, secrets.MD, *.bak)
+    $neben = @($nurDateien | Where-Object { $_.Name -match '^(\.env|combined\.env)$|\.(txt|md|docx?|csv|json)$|\.bak|\.tmp-' })
+    if ($neben.Count -eq 0) {
+        Write-Befund -Id 'E03' -Status 'OK' -Text 'Keine Sammel-, Klartext- oder Sicherungsdateien in env.'
+    } else {
+        Write-Befund -Id 'E03' -Status 'SECRET_RISK' -Text ("{0} Sammel-/Klartext-/Sicherungsdateien in env (Regel: nur <anbieter>.env, keine Sammeldateien):" -f $neben.Count)
+        foreach ($n in $neben) {
+            $rel = [System.IO.Path]::GetRelativePath($EnvPfad, $n.DirectoryName)
+            Write-Host ("         {0}\{1}  ({2:yyyy-MM-dd HH:mm})" -f $rel, (Hide-Geheimnis $n.Name), $n.LastWriteTime) -ForegroundColor DarkYellow
+        }
+    }
+    $doppelt = @($nurDateien | Group-Object { $_.Name.ToLowerInvariant() } | Where-Object Count -gt 1)
+    if ($doppelt.Count -eq 0) {
+        Write-Befund -Id 'E04' -Status 'OK' -Text 'Keine gleichnamigen Dateien in env-Unterordnern.'
+    } else {
+        foreach ($g in $doppelt) {
+            $orte = ($g.Group | ForEach-Object { [System.IO.Path]::GetRelativePath($EnvPfad, $_.DirectoryName) }) -join ', '
+            Write-Befund -Id 'E04' -Status 'CONFLICT' -Text ("{0} liegt {1}x vor: {2}" -f (Hide-Geheimnis $g.Group[0].Name), $g.Count, $orte)
+        }
+    }
 
     function Get-EnvNamen([string]$Pfad) {
         $erg = [ordered]@{}
@@ -300,7 +318,7 @@ if (-not (Test-Path -LiteralPath $EnvPfad -PathType Container)) {
         return $erg
     }
 
-    foreach ($dateiName in @('cloudflare.env', 'anthropic.env', 'tokenplus.env', 'azure.env', 'google.env', 'huggingface.env', 'aws.env', 'discord.env', 'm365.env', 'openai.env')) {
+    foreach ($dateiName in @('cloudflare.env', 'anthropic.env', 'tokenplus.env', 'azure.env', 'google.env', 'huggingface.env', 'aws.env', 'discord.env', 'm365.env', 'openai.env', 'tailscale.env', 'infrastructure.env', 'server.env')) {
         $d = Join-Path $EnvPfad $dateiName
         if (-not (Test-Path -LiteralPath $d -PathType Leaf)) {
             Write-Befund -Id 'E10' -Status 'NICHT_GEFUNDEN' -Text "env\$dateiName" -NichtZaehlen
@@ -337,6 +355,33 @@ if (Test-Path -LiteralPath $profilSsh -PathType Container) {
 }
 $cn = [Environment]::MachineName
 Write-Befund -Id 'S03' -Status ($(if ($cn -ceq 'carpuncle-pc') { 'OK' } else { 'CONFLICT' })) -Text "C-HOSTNAME: Rechnername '$cn' gegen Soll-Alias 'carpuncle-pc' (Groß-/Kleinschreibung)."
+
+if ($IsWindows) {
+    # Befund 09.12.2026: ssh vom Laptop zum PC (LAN, Port 22) läuft in einen Timeout, obwohl sshd läuft.
+    try {
+        $svc = Get-Service -Name sshd -ErrorAction Stop
+        Write-Befund -Id 'S04' -Status ($(if ($svc.Status -eq 'Running') { 'OK' } else { 'NEEDS_TEST' })) -Text ("sshd: {0}, Starttyp {1}" -f $svc.Status, $svc.StartType)
+    } catch { Write-Befund -Id 'S04' -Status 'NICHT_GEFUNDEN' -Text 'Dienst sshd' }
+    try {
+        $lausch = @(Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction Stop | ForEach-Object { $_.LocalAddress } | Sort-Object -Unique)
+        Write-Befund -Id 'S05' -Status ($(if ($lausch.Count) { 'OK' } else { 'FEHLGESCHLAGEN' })) -Text ("Port 22 lauscht auf: {0}" -f $(if ($lausch.Count) { $lausch -join ', ' } else { 'nichts' }))
+    } catch { Write-Befund -Id 'S05' -Status 'FEHLGESCHLAGEN' -Text 'Port 22 lauscht nicht.' }
+    try {
+        $netzprofile = @(Get-NetConnectionProfile -ErrorAction Stop | ForEach-Object { '{0}={1}' -f $_.InterfaceAlias, $_.NetworkCategory })
+        Write-Befund -Id 'S06' -Status 'LIVE_VERIFIED' -Text ("Netzwerkprofile: {0}" -f ($netzprofile -join '; '))
+        $regeln = @(Get-NetFirewallRule -Direction Inbound -Enabled True -ErrorAction Stop |
+            Where-Object { $_.DisplayName -match 'ssh' -or $_.Name -match 'ssh' })
+        if ($regeln.Count -eq 0) {
+            Write-Befund -Id 'S07' -Status 'FEHLGESCHLAGEN' -Text 'Keine aktive eingehende Firewallregel mit "ssh" im Namen – möglicher Grund für den Timeout Laptop → PC.'
+        } else {
+            foreach ($r in $regeln) {
+                $pf = $r | Get-NetFirewallPortFilter
+                $af = $r | Get-NetFirewallAddressFilter
+                Write-Befund -Id 'S07' -Status 'LIVE_VERIFIED' -Text ("Firewall '{0}': {1}, Profil {2}, Port {3}, Quelle {4}" -f $r.DisplayName, $r.Action, $r.Profile, ($pf.LocalPort -join ','), ($af.RemoteAddress -join ','))
+            }
+        }
+    } catch { Write-Befund -Id 'S06' -Status 'NEEDS_TEST' -Text ("Firewall/Netzprofil nicht lesbar: {0}" -f $_.Exception.Message) }
+}
 
 # ---------------------------------------------------------------------------------------------
 # TEIL 2e – Öffentliche Endpunkte (GET ohne Anmeldung, keine Umleitung folgen)
@@ -407,27 +452,28 @@ if (-not $OhneSsh) {
         $cfgArg = @()
         if (Test-Path -LiteralPath $sshConfig -PathType Leaf) { $cfgArg = @('-F', $sshConfig) }
 
-        # Remote-Befehl (bash, rein lesend). Base64-codiert, damit kein Quoting zwischen Windows und Linux bricht.
-        $remote = @'
-echo "HOST=$(hostnamectl --static 2>/dev/null || hostname)"
-. /etc/os-release 2>/dev/null; echo "OS=${PRETTY_NAME:-unbekannt}"
-echo "CPU=$(nproc) Threads"
-free -m | awk '/^Mem:/{printf "RAM=%.1f GB gesamt, %.1f GB verfuegbar\n",$2/1024,$7/1024}'
-echo "DIENSTE:"
-systemctl list-units --type=service --all --no-legend --plain 'lana*' 'llama*' 'carpu*' 2>/dev/null | awk '{print "  "$1" "$3"/"$4}'
-echo "PORTS:"
-ss -ltnH 2>/dev/null | awk '{print $4}' | grep -E ':(7534|8030|8080|18080|18101|22222)$' | sort -u | sed 's/^/  /'
-echo "HOSTS-EINTRAEGE:"
-grep -E 'lana-ki\.de' /etc/hosts 2>/dev/null | sed 's/^/  /' || true
-'@
-        $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($remote -replace "`r`n", "`n")))
+        # Remote-Befehl (bash, rein lesend). Als Base64-Konstante, damit kein Quoting zwischen Windows und
+        # Linux bricht und das Skript ohne Here-String in einem Block eingefügt werden kann. Klartext:
+        #   echo "HOST=$(hostnamectl --static 2>/dev/null || hostname)"
+        #   . /etc/os-release 2>/dev/null; echo "OS=${PRETTY_NAME:-unbekannt}"
+        #   echo "BENUTZER=$(id -un) UID=$(id -u)"
+        #   for t in sudo curl wget apt-get tailscale python3; do printf '%s=%s ' "$t" "$(command -v $t >/dev/null 2>&1 && echo ja || echo FEHLT)"; done; echo
+        #   echo "CPU=$(nproc) Threads"
+        #   free -m | awk '/^Mem:/{printf "RAM=%.1f GB gesamt, %.1f GB verfuegbar\n",$2/1024,$7/1024}'
+        #   echo "DIENSTE:"
+        #   systemctl list-units --type=service --all --no-legend --plain 'lana*' 'llama*' 'carpu*' 'tailscale*' 2>/dev/null | awk '{print "  "$1" "$3"/"$4}'
+        #   echo "PORTS:"
+        #   ss -ltnH 2>/dev/null | awk '{print $4}' | grep -E ':(22|7534|8030|8080|18080|18101|22222)$' | sort -u | sed 's/^/  /'
+        #   echo "HOSTS-EINTRAEGE:"
+        #   grep -E 'lana-ki\.de' /etc/hosts 2>/dev/null | sed 's/^/  /' || true
+        $b64 = 'ZWNobyAiSE9TVD0kKGhvc3RuYW1lY3RsIC0tc3RhdGljIDI+L2Rldi9udWxsIHx8IGhvc3RuYW1lKSIKLiAvZXRjL29zLXJlbGVhc2UgMj4vZGV2L251bGw7IGVjaG8gIk9TPSR7UFJFVFRZX05BTUU6LXVuYmVrYW5udH0iCmVjaG8gIkJFTlVUWkVSPSQoaWQgLXVuKSBVSUQ9JChpZCAtdSkiCmZvciB0IGluIHN1ZG8gY3VybCB3Z2V0IGFwdC1nZXQgdGFpbHNjYWxlIHB5dGhvbjM7IGRvIHByaW50ZiAnJXM9JXMgJyAiJHQiICIkKGNvbW1hbmQgLXYgJHQgPi9kZXYvbnVsbCAyPiYxICYmIGVjaG8gamEgfHwgZWNobyBGRUhMVCkiOyBkb25lOyBlY2hvCmVjaG8gIkNQVT0kKG5wcm9jKSBUaHJlYWRzIgpmcmVlIC1tIHwgYXdrICcvXk1lbTove3ByaW50ZiAiUkFNPSUuMWYgR0IgZ2VzYW10LCAlLjFmIEdCIHZlcmZ1ZWdiYXJcbiIsJDIvMTAyNCwkNy8xMDI0fScKZWNobyAiRElFTlNURToiCnN5c3RlbWN0bCBsaXN0LXVuaXRzIC0tdHlwZT1zZXJ2aWNlIC0tYWxsIC0tbm8tbGVnZW5kIC0tcGxhaW4gJ2xhbmEqJyAnbGxhbWEqJyAnY2FycHUqJyAndGFpbHNjYWxlKicgMj4vZGV2L251bGwgfCBhd2sgJ3twcmludCAiICAiJDEiICIkMyIvIiQ0fScKZWNobyAiUE9SVFM6IgpzcyAtbHRuSCAyPi9kZXYvbnVsbCB8IGF3ayAne3ByaW50ICQ0fScgfCBncmVwIC1FICc6KDIyfDc1MzR8ODAzMHw4MDgwfDE4MDgwfDE4MTAxfDIyMjIyKSQnIHwgc29ydCAtdSB8IHNlZCAncy9eLyAgLycKZWNobyAiSE9TVFMtRUlOVFJBRUdFOiIKZ3JlcCAtRSAnbGFuYS1raVwuZGUnIC9ldGMvaG9zdHMgMj4vZGV2L251bGwgfCBzZWQgJ3MvXi8gIC8nIHx8IHRydWUK'
         $befehl = "echo $b64 | base64 -d | bash"
 
         $Knoten = @(
             @('L01','carpuncle-cloud',  'Q02: 16 Kerne/32 GB, lana-ki.service aktiv, Qwen3-4B läuft; kein carpu-world-Dienst aktiv'),
             @('L02','carpuncle-server', 'Q02: 12 Kerne/24 GB, carpu-world.service aktiv (Port 18080), lana-ki.service; Minecraft-Host – nur lesen'),
             @('L03','carpuncle-vps',    'Q02: 4 Kerne/7,9 GB, lana-ki.service'),
-            @('L04','carpuncle-laptop', 'Q02: lana-backend Port 8030 auf allen Schnittstellen (B15), lana-mcp-http; /etc/hosts lenkt *.lana-ki.de auf 127.0.0.1 (Q01)')
+            @('L04','carpuncle-laptop', 'Q02: lana-backend Port 8030 auf allen Schnittstellen (B15), lana-mcp-http; /etc/hosts lenkt *.lana-ki.de auf 127.0.0.1 (Q01); 09.12.: sudo und curl fehlen, Adresse 192.168.2.x statt dokumentiert 192.168.1.x')
         )
         foreach ($k in $Knoten) {
             $alias = $k[1]
