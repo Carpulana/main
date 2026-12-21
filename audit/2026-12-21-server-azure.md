@@ -41,7 +41,8 @@ Aktivitätsprotokoll Tenant A, 21.12.2026:
 - 16:59 UTC „List Keys“: Succeeded (ebenso 20.12. 17:26, dazu „Write Deployment“).
 
 Damit ist die Foundry-Ressource `carpu-2551` am 21.12.2026 um 21:23 UTC gelöscht
-worden – eine Minute vor der Server-Abfrage. Wer gelöscht hat, ist nicht gemessen.
+worden – eine Minute vor der Server-Abfrage. Der Auftraggeber hat die Löschung am
+21.12.2026 als gewollt bestätigt.
 
 19.12.2026 09:42 UTC: In drei Abos von Tenant B „Delete resource group“ (Succeeded)
 und anschließend mehrere „Create role assignment“, teils Failed.
