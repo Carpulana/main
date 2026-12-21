@@ -3,7 +3,7 @@
 | Feld | Wert |
 |---|---|
 | Work-ID | `W-ROUTE-SAMPLES-20261221` |
-| Status | Phase 2 **OK (NUR LESEN, 21.12.2026)** · Phase 1 **NICHT AUSGEFÜHRT** (Diff steht aus) · Phasen 3–5 offen |
+| Status | Phase 2 **OK (NUR LESEN, 21.12.2026)** · Phase 1 **DryRun OK, 17/17 Tests PASS, Apply NICHT AUSGEFÜHRT** (siehe `docs/patches/W-ROUTE-SAMPLES-20261221/`) · Phasen 3–5 offen · Vorbedingung vor Apply: separater Zugangsbefund (nicht im Repo) |
 | Ziel | Echte, geschwärzte Lana-Anfragen sammeln, um einen Vorklassifikator (z. B. Laya) an realen Daten zu trainieren und zu prüfen |
 | Komponenten | Worker `lana-ai-router`, KV-Bindung `USAGE_KV`, Worker `lana-memory` (D1 `lana-memory`), carpuncle-server (Training) |
 | Bereich | Lana KI / Betriebsgedächtnis. **Kein** Spielgedächtnis. |
@@ -44,6 +44,7 @@
 
 ### 1.4 Nebenbefunde (nicht Teil dieses Plans, eigene Work-ID nötig)
 
+0. Ein weiterer Befund zur Zugangskontrolle wird **nicht im Repo** geführt (öffentliches Repository); Behandlung separat mit Thomas.
 1. **Idempotenz-Einträge werden nie gelöscht:** `USAGE_DO` schreibt `idem:<key>` mit dem vollständigen Antwortinhalt (`content`) und prüft nur beim Lesen die TTL von 120 s. Die Inhalte bleiben unbegrenzt im DO-Speicher. Datenschutzrelevant → Bereinigung per DO-Alarm empfohlen.
 2. `AZURE_API_VERSION = "2024-05-01-preview"` fest im Code – gegen aktuelle Azure-Doku prüfen.
 3. **Kiro registriert sich bei jedem Start neu:** `ISSUED_TOKENS` enthält 624 Einträge `client:*` (Stichprobe 25: 24 × `kiro` mit wechselndem `localhost`-Port, 1 × `Claude` / `claude.ai`), TTL 30 Tage. Harmlos, aber unnötiges Wachstum.
@@ -152,11 +153,12 @@ Ausgangspunkt ist Layas mitgeliefertes Router-Preset; Thomas entscheidet über A
 - Aufbewahrung 90 Tage.
 - Fragen und Kategorien aus Abschnitt 4 (Laya-Router-Preset).
 - Phase 2 jetzt (R0); Phase 1 erst nach Freigabe des konkreten Diffs.
+- Positivliste: `access:`-Eintrag **plus** Anthropic-Agenten-Präfix (Entscheidung 21.12.2026).
 
 **Noch offen:**
 - Lehrer-Labeling über Azure gpt-5-mini (Kosten < 1 USD geschätzt).
-- Positivliste: nur `access:`-Eintrag oder zusätzlich Anthropic-Agenten-Präfix?
-- Phase-1-Diff für `lana-ki-mcp-proxy` **und** `lana-ai-router` (R3, Einzelfreigabe).
+- Separater Zugangsbefund (nicht im Repo).
+- Apply des Phase-1-Diffs für `lana-ki-mcp-proxy` **und** `lana-ai-router` (R3, Einzelfreigabe).
 
 ### Ursprüngliche Fragen (Stand 21.12.2026, vor Freigabe)
 
