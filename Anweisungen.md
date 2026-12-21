@@ -347,6 +347,9 @@ Messung, Änderungen, Testergebnis, offene Blocker.
 
 ## 14. Bekannter letzter technischer Stand (historisch, vor Nutzung neu prüfen)
 
+Letzte Messung: `audit/2026-12-21-server-azure.md` (21.12.2026). Abweichungen
+dazu stehen in Abschnitt 15 (W6–W10).
+
 - Lana-Kern auf carpuncle-cloud. Lana API auf Port 8030. Modellserver auf Port 8080.
 - Qwen3-4B wurde erfolgreich getestet.
 - Cloudflare Gateway war erreichbar. MCP benötigt OAuth-Bearer-Authentifizierung.
@@ -367,6 +370,11 @@ Messung, Änderungen, Testergebnis, offene Blocker.
 | W3 | Regel „keine neuen Tunnel“: In Cloudflare existieren zwei Tunnel (`lana-cloud` für `app.carpu.eu`, `lana-pixel-ssh` für `pixel-ssh.carpuncle.eu`). Bestand, nicht neu – Status klären. |
 | W4 | Gedächtnistrennung: D1 `lana-memory` enthält eine Tabelle `character_memory` (Spielgedächtnis im Lana-Speicher). |
 | W5 | D1 `lana-memory` meldet über die Metadaten 0 Tabellen, das Schema enthält jedoch 7 Tabellen. |
+| W6 | carpu-world läuft doppelt (carpuncle-cloud `cloud-production`, Port 18084, und carpuncle-server, Port 18080) mit unterschiedlichem Code und Schema – entgegen „keine doppelte Spielinstallation“. Messung: `audit/2026-12-21-server-azure.md`. |
+| W7 | carpu-world auf carpuncle-server nutzt als Modell `127.0.0.1:18081/v1`; dort lauscht nichts. |
+| W8 | Öffentlicher Spielweg `app.carpu.eu` führt auf carpuncle-cloud Port 18101, keiner der gemessenen carpu-world-Ports. |
+| W9 | Azure: Das bisherige Lana-Abo ist `Disabled`, die Foundry-Ressource `carpu-2551` existiert nicht mehr (404). Skill `lana-bot-azure` nennt dagegen die Foundry `lanacarpu-4927`. |
+| W10 | Dokumentiert sind die Figuren Aria und Nova; die Spiel-Datenbanken enthalten je 1 Figur. |
 
 ## 16. Wichtigstes Entwicklungsziel
 
