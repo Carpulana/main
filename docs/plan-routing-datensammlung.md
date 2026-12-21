@@ -3,7 +3,7 @@
 | Feld | Wert |
 |---|---|
 | Work-ID | `W-ROUTE-SAMPLES-20261221` |
-| Status | **PLAN – NICHT AUSGEFÜHRT** (nichts geändert, keine Freigabe erteilt) |
+| Status | Phase 2 **OK (NUR LESEN, 21.12.2026)** · Phase 1 **NICHT AUSGEFÜHRT** (Diff steht aus) · Phasen 3–5 offen |
 | Ziel | Echte, geschwärzte Lana-Anfragen sammeln, um einen Vorklassifikator (z. B. Laya) an realen Daten zu trainieren und zu prüfen |
 | Komponenten | Worker `lana-ai-router`, KV-Bindung `USAGE_KV`, Worker `lana-memory` (D1 `lana-memory`), carpuncle-server (Training) |
 | Bereich | Lana KI / Betriebsgedächtnis. **Kein** Spielgedächtnis. |
@@ -36,12 +36,19 @@
 - `USAGE_KV` ist gebunden, **im Code aber unbenutzt**.
 - **Keinerlei Anfrage-Protokollierung.**
 - Aufrufer laut Bindungen: `lana-ki-mcp-proxy` (`AI_ROUTER`). `lana-ki-chat` nutzt den Router nicht (eigene Anthropic-/Gemini-Anbindung).
+- `workers.dev` des Routers ist deaktiviert (`enabled=false`); erreichbar über die Service-Bindung. Eigene Zonen-Routen nicht geprüft.
+- **Zwei Aufrufstellen im MCP-Proxy, beide mit dem weitergereichten Token des Aufrufers und ohne Kennzeichnung des Bereichs:**
+  - `lana_ai_chat` – allgemeiner Chat (Betrieb/Projekt).
+  - `lana_aria_dialogue` – **Spieldialog** mit einer Figur (Systemprompt „Du bist … in der Lana-Virtual-World-Apartmentwelt“, schreibt danach in `character_memory`).
+  → Der Router kann Spiel- und Betriebsanfragen heute **nicht unterscheiden**.
 
 ### 1.4 Nebenbefunde (nicht Teil dieses Plans, eigene Work-ID nötig)
 
 1. **Idempotenz-Einträge werden nie gelöscht:** `USAGE_DO` schreibt `idem:<key>` mit dem vollständigen Antwortinhalt (`content`) und prüft nur beim Lesen die TTL von 120 s. Die Inhalte bleiben unbegrenzt im DO-Speicher. Datenschutzrelevant → Bereinigung per DO-Alarm empfohlen.
 2. `AZURE_API_VERSION = "2024-05-01-preview"` fest im Code – gegen aktuelle Azure-Doku prüfen.
-3. H100-Bereitstellung `convaiinnovations--laya-multilingual` in Foundry-Projekt `carpu-2551`: Löschung freigegeben, aber **von hier nicht ausführbar** (kein Azure-Zugriff) – muss im Portal erfolgen.
+3. **Kiro registriert sich bei jedem Start neu:** `ISSUED_TOKENS` enthält 624 Einträge `client:*` (Stichprobe 25: 24 × `kiro` mit wechselndem `localhost`-Port, 1 × `Claude` / `claude.ai`), TTL 30 Tage. Harmlos, aber unnötiges Wachstum.
+4. `CONTROL_AUDIT` ist an `lana-ki-auth` gebunden, wird dort aber nicht benutzt (11 Schlüssel: `configuration` 2, `evidence` 6, `governance` 2, `tasks` 1 – von anderer Stelle geschrieben).
+5. H100-Bereitstellung `convaiinnovations--laya-multilingual` in Foundry-Projekt `carpu-2551`: Löschung freigegeben, aber **von hier nicht ausführbar** (kein Azure-Zugriff) – muss im Portal erfolgen.
 
 ---
 
@@ -70,8 +77,8 @@ Alternative: neue D1-Tabelle `route_samples` in `lana-memory` (braucht Migration
 | Punkt | Inhalt |
 |---|---|
 | Signatur | `fetch(request, env)` → `fetch(request, env, ctx)` |
-| Neue Plain-Text-Variablen | `ROUTE_SAMPLE_SUBJECTS` (kommagetrennte Positivliste von `sub`), `ROUTE_SAMPLE_RATE` (0–1, Start `1`), `ROUTE_SAMPLE_TTL_DAYS` (Start `90`) |
-| Bedingung | `sub` in Positivliste **und** Anfrage ohne Spielkennzeichen (`body.character_id`, `body.domain==="game"`, Header `x-lana-domain: game` → nie protokollieren) |
+| Neue Plain-Text-Variablen | `ROUTE_SAMPLE_SUBJECTS` (kommagetrennt; Eintrag mit `*` am Ende = Präfix), `ROUTE_SAMPLE_RATE` (0–1, Start `1`), `ROUTE_SAMPLE_TTL_DAYS` (`90`, freigegeben) |
+| Bedingung | **Standard: nie protokollieren.** Nur wenn Header `x-lana-sample-domain: ops` gesetzt ist **und** `sub` auf der Positivliste steht. Jeder andere Wert (insbesondere `game`) oder fehlender Header → keine Probe. |
 | Schlüssel | `rs:v1:<YYYY-MM-DD>:<sha256(sub + letzte Nutzernachricht)[0:32]>` – dedupliziert gleiche Anfragen |
 | Wert (JSON) | `v`, `ts`, `sub_hash` (gehasht, nicht Klartext), `text` (letzte Nutzernachricht, geschwärzt, max. 2.000 Zeichen), `n_messages`, `has_system`, `max_tokens`, `prefer`, `provider`, `model`, `ok`, `attempts` (nur Provider + Fehlercode), `prompt_tokens`, `completion_tokens`, `latency_ms` |
 | Nicht gespeichert | Systemprompt, frühere Nachrichten, Modellantwort, Token, IP, Header |
@@ -79,12 +86,31 @@ Alternative: neue D1-Tabelle `route_samples` in `lana-memory` (braucht Migration
 | Fehlerverhalten | `ctx.waitUntil(put(...).catch(() => {}))`; Antwort an den Aufrufer unverändert |
 | `/health` | zusätzlich `route_sampling: { enabled, subjects_count, ttl_days }` (keine Inhalte) |
 
+**Zusätzliche Änderung am Worker `lana-ki-mcp-proxy` (wegen Befund 1.3):**
+
+| Aufrufstelle | Neuer Header an den Router |
+|---|---|
+| `lana_ai_chat` | `x-lana-sample-domain: ops` |
+| `lana_aria_dialogue` | `x-lana-sample-domain: game` (Router protokolliert nie) |
+
+Damit ist die Gedächtnistrennung technisch erzwungen: Spieldialoge können nicht ins Betriebsgedächtnis gelangen, auch nicht bei gleichem Token. Beide Worker werden gemeinsam ausgerollt, zuerst der Proxy, dann der Router.
+
 **Ablauf:** Sicherung der aktuellen Version (Version-ID notieren) → Patch lokal → DryRun (`wrangler deploy --dry-run` bzw. Upload ohne Aktivierung) → Diff → **Einzelfreigabe** → Deploy → Readback (`/health`, Version-ID) → Test mit einer Testanfrage eines freigegebenen `sub` und einer eines nicht freigegebenen → KV-Readback (Schlüssel vorhanden/nicht vorhanden, Text geschwärzt) → Ergebnis in `events` (`ops`, `kind=work`).
 **Rücksetzweg:** vorherige Worker-Version per Rollback aktivieren; `ROUTE_SAMPLE_RATE=0` als Not-Aus ohne Deploy.
 
-### Phase 2 – Positivliste ermitteln · Stufe **R0**
+### Phase 2 – Positivliste ermitteln · Stufe **R0** · **OK (21.12.2026)**
 
-Read-only feststellen, welche `sub`-Werte Thomas' eigene Clients tragen (z. B. MCP-Proxy, eigene Werkzeuge). Quelle: Metadaten in KV `ISSUED_TOKENS` / `CONTROL_AUDIT` (nur Schlüsselnamen und Subjects, keine Token-Werte). Ergebnis → Vorschlag für `ROUTE_SAMPLE_SUBJECTS`, Freigabe durch Thomas.
+Ergebnis aus Code von `lana-ki-auth` und KV-Metadaten (keine Token-Werte gelesen):
+
+- Tokens sind **zustandslos** (HMAC-JWT, 900 s) und werden nicht gespeichert. Tatsächlich genutzte Subjects sind daher nur über künftige Proben (`sub_hash`) messbar.
+- Mögliche `sub`-Formen:
+  - `access:<E-Mail>` – Mensch über Cloudflare Access + OAuth (Clients `kiro`, `Claude`/claude.ai).
+  - `wimse://identity.anthropic.com/org/org_01CJLTAeqkSztVpzmPfuVoxh/agent/<id>` – Anthropic-Agenten der eigenen Organisation (JWT-Bearer).
+  - `client:<id>` – praktisch unerreichbar, da `/oauth2/authorize` eine E-Mail aus Access verlangt.
+
+**Vorschlag `ROUTE_SAMPLE_SUBJECTS`:**
+1. `access:` + Thomas' Access-E-Mail (Wert wird beim Deploy gesetzt, nicht in Git).
+2. Optional `wimse://identity.anthropic.com/org/org_01CJLTAeqkSztVpzmPfuVoxh/agent/*` (eigene Agenten; enthält auch Test- und Automatisierungsaufrufe).
 
 ### Phase 3 – Labeln · Stufe **R2** (Live-Kosten)
 
@@ -119,7 +145,21 @@ Ausgangspunkt ist Layas mitgeliefertes Router-Preset; Thomas entscheidet über A
 
 ---
 
-## 5. Offene Entscheidungen für Thomas
+## 5. Entscheidungen
+
+**Freigegeben durch Thomas am 21.12.2026 („Empfehlungen freigeben“):**
+- Speicherort `USAGE_KV` mit TTL.
+- Aufbewahrung 90 Tage.
+- Fragen und Kategorien aus Abschnitt 4 (Laya-Router-Preset).
+- Phase 2 jetzt (R0); Phase 1 erst nach Freigabe des konkreten Diffs.
+
+**Noch offen:**
+- Lehrer-Labeling über Azure gpt-5-mini (Kosten < 1 USD geschätzt).
+- Positivliste: nur `access:`-Eintrag oder zusätzlich Anthropic-Agenten-Präfix?
+- Phase-1-Diff für `lana-ki-mcp-proxy` **und** `lana-ai-router` (R3, Einzelfreigabe).
+
+### Ursprüngliche Fragen (Stand 21.12.2026, vor Freigabe)
+
 
 1. Speicherort: **`USAGE_KV` mit TTL** (Empfehlung) oder D1-Tabelle `route_samples`?
 2. Aufbewahrung: **90 Tage** angemessen?
