@@ -347,6 +347,9 @@ Messung, Änderungen, Testergebnis, offene Blocker.
 
 ## 14. Bekannter letzter technischer Stand (historisch, vor Nutzung neu prüfen)
 
+Letzte Messung: `audit/2026-12-21-server-azure.md` (21.12.2026). Abweichungen
+dazu stehen in Abschnitt 15 (W6–W13).
+
 - Lana-Kern auf carpuncle-cloud. Lana API auf Port 8030. Modellserver auf Port 8080.
 - Qwen3-4B wurde erfolgreich getestet.
 - Cloudflare Gateway war erreichbar. MCP benötigt OAuth-Bearer-Authentifizierung.
@@ -367,6 +370,14 @@ Messung, Änderungen, Testergebnis, offene Blocker.
 | W3 | Regel „keine neuen Tunnel“: In Cloudflare existieren zwei Tunnel (`lana-cloud` für `app.carpu.eu`, `lana-pixel-ssh` für `pixel-ssh.carpuncle.eu`). Bestand, nicht neu – Status klären. |
 | W4 | Gedächtnistrennung: D1 `lana-memory` enthält eine Tabelle `character_memory` (Spielgedächtnis im Lana-Speicher). |
 | W5 | D1 `lana-memory` meldet über die Metadaten 0 Tabellen, das Schema enthält jedoch 7 Tabellen. |
+| W6 | carpu-world läuft doppelt (carpuncle-cloud `cloud-production`, Port 18084, und carpuncle-server, Port 18080) mit unterschiedlichem Code und Schema – entgegen „keine doppelte Spielinstallation“. Messung: `audit/2026-12-21-server-azure.md`. |
+| W7 | carpu-world auf carpuncle-server nutzt als Modell `127.0.0.1:18081/v1`; dort lauscht nichts. |
+| W8 | Öffentlicher Spielweg `app.carpu.eu` führt auf carpuncle-cloud Port 18101, keiner der gemessenen carpu-world-Ports. |
+| W9 | Azure: Die Foundry-Ressource `carpu-2551` (Tenant A) wurde am 21.12.2026 um 21:23 UTC gelöscht; vom Auftraggeber am 21.12.2026 als gewollt bestätigt (erledigt). Das Abo selbst ist laut API `Enabled` (die CLI-Liste war veraltet). Gemessen vorhanden ist die Foundry `lanacarpu-4927` im Abo „carpu.lana“, wie im Skill `lana-bot-azure` genannt. |
+| W11 | „Azure-Guthaben vorrangig für Lana“ und „nie automatisch bezahlen“: Alle sechs Azure-Abos sind PayAsYouGo ohne Ausgabenlimit; 30 Tage Kosten 156,22 EUR (Foundry Models) und 71,78 EUR (Copilot Studio). Guthaben nicht nachgewiesen. |
+| W12 | Key Vault `Lana-Key` liegt in einem deaktivierten Abo. |
+| W13 | `irm https://lana-setup.lanaki.workers.dev \| iex` führt ungeprüft aus, was der Worker gerade ausliefert, mit Zugriff auf `env\cloudflare.env`. Worker liegt im eigenen Konto (Stand 21.12.2026 21:29 UTC); Prüfsummen sichern nur die R2-Pakete, nicht das Startskript selbst. |
+| W10 | Dokumentiert sind die Figuren Aria und Nova; die Spiel-Datenbanken enthalten je 1 Figur. |
 
 ## 16. Wichtigstes Entwicklungsziel
 
