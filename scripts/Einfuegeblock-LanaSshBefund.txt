@@ -1,0 +1,235 @@
+# =====================================================================================
+# Einfügeblock: legt Get-LanaSshBefund-20261221.ps1 an (nur neu, überschreibt nichts),
+# prüft die SHA-256-Prüfsumme und startet das Skript (nur lesend).
+# Den GESAMTEN Inhalt dieser Datei in PowerShell 7 einfügen. Funktioniert auch, wenn die
+# Konsole Zeile für Zeile ausführt (alles steht in einem einzigen Block & { ... }).
+# =====================================================================================
+& {
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Ziel = 'C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20261221.ps1'
+$Soll = '8cd71270cc2f0790f877354072d7def66ee28abd56f696dba9206e3b3729ed10'
+$Inhalt = @'
+#Requires -Version 7
+<#
+.SYNOPSIS
+    Lana KI – SSH- und Sync-Befund (nur lesend, R0). Folgeprüfung zum ENV-Inventar v2 vom 20.12.2026.
+
+.DESCRIPTION
+    Anlass: Im ENV-Inventar v2 hatte die Projekt-SSH-Config nur die Aliasse carpuncle-laptop und
+    github.com, und C:\Users\<Benutzer>\.ssh\config fehlte. Gleichzeitig liegen in
+    env\_quarantaene-appdata-20261121\...\.ssh\ Kopien von config-Dateien (Stand 18.11.2026).
+    Vermutung (nicht geprüft): Die Server-Aliasse stehen nur noch in diesen Kopien.
+
+    Teil 1  .ssh-Ordner im Projekt: nur Dateinamen, Größe, Datum. Kein Inhalt. Das Benutzerprofil wird
+            seit der Regel vom 21.12.2026 nur gelesen, wenn -BenutzerSsh ausdrücklich angegeben wird.
+    Teil 2  SSH-config-Dateien im ENV-Ordner (Kopien): Host, HostName, User, Port, ProxyJump und der
+            Pfad von IdentityFile. Pro Alias: in welchen Kopien, und ob die Schlüsseldatei am
+            angegebenen Ort heute existiert (nur Test-Path, der Schlüssel wird nicht gelesen).
+    Teil 3  Dateien mit Cloud-/Reparse-Attributen im ENV-Ordner, aufgeschlüsselt nach Ordner und Attribut.
+
+    Liest keine Schlüssel, keine ENV-Werte, keine known_hosts-Einträge. Schreibt, verschiebt und
+    überträgt nichts. Alles nach dem param-Block steht in einem Block & { ... }, damit auch ein
+    zeilenweises Einfügen in die Konsole funktioniert und StrictMode nicht in der Konsole bleibt.
+
+.EXAMPLE
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20261221.ps1"
+#>
+[CmdletBinding()]
+param(
+    [ValidateNotNullOrEmpty()][string]$ProjektStamm = 'C:\Carpuncle Cloud\Lana KI',
+    [string]$BenutzerSsh = ''   # Regel 21.12.2026: nur Projektordner. Benutzerprofil nur, wenn du den Pfad ausdrücklich angibst.
+)
+
+& {
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $Zaehler = [ordered]@{}
+
+    function Write-Abschnitt([string]$Titel) {
+        Write-Host ''
+        Write-Host ('=' * 100) -ForegroundColor DarkGray
+        Write-Host "  $Titel" -ForegroundColor Cyan
+        Write-Host ('=' * 100) -ForegroundColor DarkGray
+    }
+    function Write-Befund([string]$Status, [string]$Text) {
+        $farbe = switch ($Status) {
+            'OK' { 'Green' } 'NUR LESEN' { 'Gray' } 'WIDERSPRUCH' { 'Red' } 'FEHLGESCHLAGEN' { 'Red' }
+            'SECRET_RISK' { 'Magenta' } 'NICHT AUSGEFÜHRT' { 'DarkYellow' } default { 'Yellow' }
+        }
+        if (-not $Zaehler.Contains($Status)) { $Zaehler[$Status] = 0 }
+        $Zaehler[$Status]++
+        Write-Host ('{0,-17} ' -f $Status) -NoNewline -ForegroundColor $farbe
+        Write-Host $Text
+    }
+    function Hide-Pfad([string]$Pfad) {
+        # E-Mail-Adressen und Google-OAuth-Client-IDs in Pfaden maskieren, dann schlüsselartige Segmente.
+        $p = [regex]::Replace($Pfad, '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}', '[E-MAIL]')
+        $p = [regex]::Replace($p, '\d{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com', '[GOOGLE-CLIENT-ID]')
+        $neu = foreach ($t in ($p -split '[\\/]')) {
+            $basis = [IO.Path]::GetFileNameWithoutExtension($t)
+            $b64 = $basis.Length -ge 28 -and $basis -cmatch '^[A-Za-z0-9_+=]+$' -and $basis -cmatch '[a-z]' -and $basis -cmatch '[A-Z]' -and $basis -match '[0-9]'
+            $hex = $basis -match '^[0-9a-fA-F]{40,}$'
+            if ($b64 -or $hex) { 'xxxxxx…[REDACTED, Länge ' + $t.Length + ']' } else { $t }
+        }
+        return ($neu -join '\')
+    }
+    function Show-Ordner([string]$Ordner) {
+        if (-not (Test-Path -LiteralPath $Ordner -PathType Container)) { Write-Befund 'FEHLT' "$Ordner existiert nicht."; return }
+        $d = @(Get-ChildItem -LiteralPath $Ordner -File -Force -ErrorAction SilentlyContinue | Sort-Object Name)
+        Write-Befund 'NUR LESEN' ("{0}: {1} Datei(en)" -f $Ordner, $d.Count)
+        foreach ($f in $d) { Write-Host ('                  {0,-40} {1,9:N0} Byte  {2:yyyy-MM-dd HH:mm}' -f (Hide-Pfad $f.Name), $f.Length, $f.LastWriteTime) }
+        if (@($d | Where-Object Name -eq 'config').Count -eq 0) { Write-Befund 'FEHLT' "$Ordner\config fehlt." }
+        if (@($d | Where-Object Name -eq 'known_hosts').Count -eq 0) { Write-Befund 'FEHLT' "$Ordner\known_hosts fehlt (StrictHostKeyChecking=yes schlägt dann fehl)." }
+    }
+    function Read-SshConfig([string]$Datei) {
+        $liste = [System.Collections.Generic.List[object]]::new(); $akt = $null
+        foreach ($l in [IO.File]::ReadAllLines($Datei)) {
+            $m = [regex]::Match($l, '^\s*(Host|HostName|User|Port|ProxyJump|IdentityFile)\s*[= ]\s*(.+?)\s*$', 'IgnoreCase')
+            if (-not $m.Success) { continue }
+            $k = $m.Groups[1].Value.ToLowerInvariant(); $w = $m.Groups[2].Value.Trim('"')
+            if ($k -eq 'host') {
+                $akt = [pscustomobject]@{ Host = $w; HostName = ''; User = ''; Port = ''; ProxyJump = ''; IdentityFile = '' }
+                $liste.Add($akt)
+                continue
+            }
+            if (-not $akt) { continue }
+            switch ($k) {
+                'hostname' { $akt.HostName = $w }
+                'user' { $akt.User = $w }
+                'port' { $akt.Port = $w }
+                'proxyjump' { $akt.ProxyJump = $w }
+                'identityfile' { if (-not $akt.IdentityFile) { $akt.IdentityFile = $w } }
+            }
+        }
+        return , $liste
+    }
+
+    Write-Host ''
+    Write-Host 'Lana KI – SSH- und Sync-Befund (R0, nur lesend, schreibt und überträgt nichts)' -ForegroundColor Cyan
+    Write-Host ("Rechner: {0} | Zeit: {1:yyyy-MM-dd HH:mm:ss} | PowerShell {2}" -f [Environment]::MachineName, (Get-Date), $PSVersionTable.PSVersion) -ForegroundColor DarkGray
+
+    # ---------------------------------------------------------------------------------
+    Write-Abschnitt 'TEIL 1 – .ssh-Ordner (nur Dateinamen, Größe, Datum)'
+    if ($BenutzerSsh) { Show-Ordner $BenutzerSsh } else { Write-Befund 'NICHT AUSGEFÜHRT' 'Benutzerprofil-.ssh nicht gelesen (Regel: nur C:\Carpuncle Cloud\Lana KI).' }
+    Show-Ordner (Join-Path $ProjektStamm '.ssh')
+
+    # ---------------------------------------------------------------------------------
+    Write-Abschnitt 'TEIL 2 – SSH-config-Kopien im ENV-Ordner (Host, HostName, User, Port, ProxyJump, IdentityFile-Pfad)'
+    $EnvPfad = Join-Path $ProjektStamm 'env'
+    if (-not (Test-Path -LiteralPath $EnvPfad -PathType Container)) {
+        Write-Befund 'FEHLGESCHLAGEN' "ENV-Ordner nicht gefunden: $EnvPfad"
+        $alle = @()
+    } else {
+        $alle = @(Get-ChildItem -LiteralPath $EnvPfad -File -Recurse -Force -ErrorAction SilentlyContinue)
+    }
+    $kopien = @($alle | Where-Object { $_.FullName -match '[\\/]\.ssh[\\/]' -and $_.Name -match '^config' } | Sort-Object LastWriteTime -Descending)
+    Write-Befund 'NUR LESEN' ("{0} config-Datei(en) unter einem .ssh-Ordner im ENV-Ordner." -f $kopien.Count)
+
+    $Aliasse = [ordered]@{}
+    foreach ($k in $kopien) {
+        $rel = Hide-Pfad ([IO.Path]::GetRelativePath($EnvPfad, $k.FullName))
+        $eintraege = Read-SshConfig $k.FullName
+        Write-Host ('  {0}  ({1:yyyy-MM-dd HH:mm}, {2} Host-Einträge)' -f $rel, $k.LastWriteTime, $eintraege.Count) -ForegroundColor DarkGray
+        foreach ($e in $eintraege) {
+            $schluessel = '{0}|{1}|{2}|{3}|{4}|{5}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $e.IdentityFile
+            if (-not $Aliasse.Contains($schluessel)) { $Aliasse[$schluessel] = [pscustomobject]@{ E = $e; Kopien = [System.Collections.Generic.List[string]]::new() } }
+            $Aliasse[$schluessel].Kopien.Add($rel)
+        }
+    }
+    if ($Aliasse.Count -eq 0) {
+        Write-Befund 'FEHLT' 'Keine Host-Einträge in den Kopien gefunden.'
+    } else {
+        Write-Host ''
+        Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f 'Host', 'HostName', 'User', 'Port', 'ProxyJump', 'Kopien', 'IdentityFile (Existenz heute)') -ForegroundColor DarkGray
+        foreach ($a in $Aliasse.Values) {
+            $e = $a.E
+            $idTxt = '-'
+            if ($e.IdentityFile) {
+                $pfad = $e.IdentityFile -replace '^~', $HOME -replace '%d', $HOME
+                $imProjekt = $pfad.StartsWith($ProjektStamm, [StringComparison]::OrdinalIgnoreCase)
+                $da = $imProjekt -and (Test-Path -LiteralPath $pfad -PathType Leaf)
+                $idTxt = '{0} ({1})' -f (Hide-Pfad $e.IdentityFile), $(if (-not $imProjekt) { 'außerhalb Projekt, nicht geprüft' } elseif ($da) { 'vorhanden' } else { 'FEHLT' })
+            }
+            Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $a.Kopien.Count, $idTxt)
+        }
+        $hostNamen = @($Aliasse.Values | ForEach-Object { $_.E.Host })
+        $mehrdeutig = @($hostNamen | Group-Object | Where-Object Count -gt 1)
+        foreach ($g in $mehrdeutig) { Write-Befund 'WIDERSPRUCH' ("Alias {0} hat in den Kopien {1} verschiedene Definitionen." -f $g.Name, $g.Count) }
+        $projektCfg = Join-Path (Join-Path $ProjektStamm '.ssh') 'config'
+        $projektHosts = @()
+        if (Test-Path -LiteralPath $projektCfg -PathType Leaf) { $projektHosts = @((Read-SshConfig $projektCfg) | ForEach-Object { $_.Host -split '\s+' }) }
+        $nurKopie = @($hostNamen | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ -notmatch '[*?]' -and $_ -notin $projektHosts } | Sort-Object -Unique)
+        if ($nurKopie.Count) { Write-Befund 'FEHLT' ("Nur in Kopien, nicht in der Projekt-Config: {0}" -f ($nurKopie -join ', ')) }
+        else { Write-Befund 'OK' 'Alle Aliasse der Kopien stehen auch in der Projekt-Config.' }
+    }
+
+    # ---------------------------------------------------------------------------------
+    Write-Abschnitt 'TEIL 3 – Cloud-/Reparse-Attribute im ENV-Ordner, je Ordner'
+    $Flags = [ordered]@{ ReparsePoint = 0x400; Offline = 0x1000; RecallOnOpen = 0x40000; Pinned = 0x80000; Unpinned = 0x100000; RecallOnDataAccess = 0x400000 }
+    $maske = 0; foreach ($v in $Flags.Values) { $maske = $maske -bor $v }
+    $betroffen = @($alle | Where-Object { ([int]$_.Attributes -band $maske) -ne 0 })
+    if ($betroffen.Count -eq 0) {
+        Write-Befund 'OK' 'Keine Datei mit Cloud-/Reparse-Attribut.'
+    } else {
+        Write-Befund 'SECRET_RISK' ("{0} Dateien mit Cloud-/Reparse-Attribut." -f $betroffen.Count)
+        $gruppen = $betroffen | Group-Object {
+            $seg = [IO.Path]::GetRelativePath($EnvPfad, $_.FullName) -split '[\\/]'
+            if ($seg.Count -ge 3) { $seg[0] + '\' + $seg[1] } elseif ($seg.Count -eq 2) { $seg[0] } else { '(oberste Ebene)' }
+        } | Sort-Object Count -Descending
+        foreach ($g in $gruppen) {
+            $teile = foreach ($n in $Flags.Keys) {
+                $c = @($g.Group | Where-Object { ([int]$_.Attributes -band $Flags[$n]) -ne 0 }).Count
+                if ($c) { "$n $c" }
+            }
+            $cross = @($g.Group | Where-Object { $_.FullName -match '[\\/]CrossDevice[\\/]' }).Count
+            Write-Host ('  {0,-60} {1,5}  {2}{3}' -f (Hide-Pfad $g.Name), $g.Count, ($teile -join ' | '), $(if ($cross) { " | davon CrossDevice $cross" } else { '' }))
+        }
+        Write-Host '  Hinweis: RecallOnDataAccess/Offline bedeutet, dass der Inhalt erst beim Lesen nachgeladen wird (Cloud-Platzhalter).' -ForegroundColor DarkGray
+    }
+
+    # ---------------------------------------------------------------------------------
+    Write-Abschnitt 'ZUSAMMENFASSUNG'
+    foreach ($k in $Zaehler.Keys) { Write-Host ('  {0,-17} {1}' -f $k, $Zaehler[$k]) }
+    Write-Host ''
+    Write-Host 'Geändert: nichts | Geprüft: .ssh-Ordner (Namen), SSH-config-Kopien im ENV-Ordner, Cloud-/Reparse-Attribute' -ForegroundColor DarkGray
+    Write-Host 'status=R0_DONE | changes_applied=false | remote_changes_applied=false | secrets_printed=false | secrets_transferred=false' -ForegroundColor Green
+}
+'@
+$norm = ($Inhalt -replace "`r`n", "`n").TrimEnd("`n")
+$ist = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($norm))).ToLowerInvariant()
+if ($ist -ne $Soll) {
+    Write-Host "ABBRUCH: Eingefügter Inhalt unvollständig oder verändert (SHA-256 weicht ab). Nichts geschrieben." -ForegroundColor Red
+    return
+}
+$ordner = Split-Path -Parent $Ziel
+if (-not (Test-Path -LiteralPath $ordner -PathType Container)) {
+    $stamm = Split-Path -Parent $ordner
+    if (-not (Test-Path -LiteralPath $stamm -PathType Container)) {
+        Write-Host "ABBRUCH: Projektstamm fehlt: $stamm. Nichts geschrieben." -ForegroundColor Red
+        return
+    }
+    New-Item -ItemType Directory -Path $ordner | Out-Null
+    Write-Host "Ordner angelegt: $ordner" -ForegroundColor Yellow
+}
+if (Test-Path -LiteralPath $Ziel -PathType Leaf) {
+    $vorh = ((Get-Content -LiteralPath $Ziel -Raw -Encoding utf8) -replace "`r`n", "`n").TrimEnd("`n")
+    $vorhHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($vorh))).ToLowerInvariant()
+    if ($vorhHash -ne $Soll) {
+        Write-Host "ABBRUCH: $Ziel existiert bereits mit anderem Inhalt. Nichts überschrieben." -ForegroundColor Red
+        return
+    }
+    Write-Host "Datei existiert bereits identisch (SHA-256 OK). Nichts geschrieben." -ForegroundColor Green
+} else {
+    Set-Content -LiteralPath $Ziel -Value $norm -Encoding utf8BOM -NoNewline:$false
+    $rb = ((Get-Content -LiteralPath $Ziel -Raw -Encoding utf8) -replace "`r`n", "`n").TrimEnd("`n")
+    $rbHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($rb))).ToLowerInvariant()
+    if ($rbHash -ne $Soll) {
+        Write-Host "FEHLGESCHLAGEN: Readback-Prüfsumme weicht ab. Datei: $Ziel" -ForegroundColor Red
+        return
+    }
+    Write-Host "Angelegt: $Ziel  (Readback SHA-256 OK)" -ForegroundColor Green
+}
+Write-Host "Starte das Skript (nur lesend) ..." -ForegroundColor Cyan
+& pwsh -NoProfile -File $Ziel
+}

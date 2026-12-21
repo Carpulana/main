@@ -13,7 +13,7 @@
             Fehlerbehebung: v1 las '$NurAlt.Count' als Schlüssel 'Count' – deshalb blieb die Liste leer.
     Teil E  Exposition: liegt env in einem Sync-Ordner, gibt es Cloud-Platzhalter, wer hat Zugriff (ACL).
     Teil B  Cloudflare-Worker-Secret-Namen (Readback 20.12.2026) gegen kanonische Dateien.
-    Teil D  SSH-Aliasse aus .ssh\config (Projekt und Benutzerprofil) – nur Alias, HostName, User, Port.
+    Teil D  SSH-Aliasse aus .ssh\config (nur Projekt, Regel 21.12.2026) – nur Alias, HostName, User, Port.
     Teil C  Knoten per SSH, nur wenn -Knoten angegeben ist (Aliasse aus Teil D).
 
     Werte werden nie ausgegeben. Vergleich je Wert per SHA-256 im Arbeitsspeicher.
@@ -274,7 +274,7 @@ try {
 Write-Abschnitt 'TEIL D – SSH-Aliasse aus .ssh\config (nur Alias, HostName, User, Port)'
 $ProjektSshConfig = Join-Path (Join-Path $ProjektStamm '.ssh') 'config'
 $ProjektAliasse = @()
-foreach ($cfg in @($ProjektSshConfig, (Join-Path (Join-Path $HOME '.ssh') 'config'))) {
+foreach ($cfg in @($ProjektSshConfig)) {   # Regel 21.12.2026: nur Projektordner, kein Benutzerprofil
     if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) { Write-Befund 'FEHLT' "$cfg nicht vorhanden."; continue }
     Write-Host ''
     Write-Host $cfg -ForegroundColor White
