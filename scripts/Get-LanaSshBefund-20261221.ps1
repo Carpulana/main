@@ -9,7 +9,8 @@
     env\_quarantaene-appdata-20261121\...\.ssh\ Kopien von config-Dateien (Stand 18.11.2026).
     Vermutung (nicht geprüft): Die Server-Aliasse stehen nur noch in diesen Kopien.
 
-    Teil 1  .ssh-Ordner im Benutzerprofil und im Projekt: nur Dateinamen, Größe, Datum. Kein Inhalt.
+    Teil 1  .ssh-Ordner im Projekt: nur Dateinamen, Größe, Datum. Kein Inhalt. Das Benutzerprofil wird
+            seit der Regel vom 21.12.2026 nur gelesen, wenn -BenutzerSsh ausdrücklich angegeben wird.
     Teil 2  SSH-config-Dateien im ENV-Ordner (Kopien): Host, HostName, User, Port, ProxyJump und der
             Pfad von IdentityFile. Pro Alias: in welchen Kopien, und ob die Schlüsseldatei am
             angegebenen Ort heute existiert (nur Test-Path, der Schlüssel wird nicht gelesen).
@@ -25,7 +26,7 @@
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string]$ProjektStamm = 'C:\Carpuncle Cloud\Lana KI',
-    [ValidateNotNullOrEmpty()][string]$BenutzerSsh = (Join-Path $HOME '.ssh')
+    [string]$BenutzerSsh = ''   # Regel 21.12.2026: nur Projektordner. Benutzerprofil nur, wenn du den Pfad ausdrücklich angibst.
 )
 
 & {
@@ -98,7 +99,7 @@ param(
 
     # ---------------------------------------------------------------------------------
     Write-Abschnitt 'TEIL 1 – .ssh-Ordner (nur Dateinamen, Größe, Datum)'
-    Show-Ordner $BenutzerSsh
+    if ($BenutzerSsh) { Show-Ordner $BenutzerSsh } else { Write-Befund 'NICHT AUSGEFÜHRT' 'Benutzerprofil-.ssh nicht gelesen (Regel: nur C:\Carpuncle Cloud\Lana KI).' }
     Show-Ordner (Join-Path $ProjektStamm '.ssh')
 
     # ---------------------------------------------------------------------------------
@@ -134,8 +135,9 @@ param(
             $idTxt = '-'
             if ($e.IdentityFile) {
                 $pfad = $e.IdentityFile -replace '^~', $HOME -replace '%d', $HOME
-                $da = Test-Path -LiteralPath $pfad -PathType Leaf
-                $idTxt = '{0} ({1})' -f (Hide-Pfad $e.IdentityFile), $(if ($da) { 'vorhanden' } else { 'FEHLT' })
+                $imProjekt = $pfad.StartsWith($ProjektStamm, [StringComparison]::OrdinalIgnoreCase)
+                $da = $imProjekt -and (Test-Path -LiteralPath $pfad -PathType Leaf)
+                $idTxt = '{0} ({1})' -f (Hide-Pfad $e.IdentityFile), $(if (-not $imProjekt) { 'außerhalb Projekt, nicht geprüft' } elseif ($da) { 'vorhanden' } else { 'FEHLT' })
             }
             Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $a.Kopien.Count, $idTxt)
         }

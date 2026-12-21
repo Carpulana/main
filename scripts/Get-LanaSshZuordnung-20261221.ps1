@@ -11,6 +11,16 @@
     $ErrorActionPreference = 'Continue'
     $Stamm  = 'C:\Carpuncle Cloud\Lana KI'
     $Knoten = @('carpuncle-cloud', 'carpuncle-server', 'carpuncle-vps', 'carpuncle-laptop')
+    # Regel 21.12.2026: auf dem PC nur C:\Carpuncle Cloud\Lana KI. ssh bekommt deshalb nur die Projekt-Config und
+    # die Projekt-known_hosts. $AuchStandardConfig = $true erlaubt ssh seine Standard-Config (liegt außerhalb) –
+    # nur setzen, wenn du das ausdrücklich willst.
+    $AuchStandardConfig = $false
+    $Cfg = [IO.Path]::Combine($Stamm, '.ssh', 'config')
+    $KH  = [IO.Path]::Combine($Stamm, '.ssh', 'known_hosts')
+    $sshArg = if ($AuchStandardConfig) { @() } else { @('-F', $Cfg, '-o', "UserKnownHostsFile=$KH", '-o', 'IdentitiesOnly=yes') }
+    if (-not $AuchStandardConfig) {
+        '  Projekt-Config: {0} ({1}) · Projekt-known_hosts: {2} ({3})' -f $Cfg, $(if (Test-Path -LiteralPath $Cfg) { 'vorhanden' } else { 'FEHLT' }), $KH, $(if (Test-Path -LiteralPath $KH) { 'vorhanden' } else { 'FEHLT' })
+    }
     if (-not (Get-Command ssh -ErrorAction SilentlyContinue)) { 'BLOCKED: ssh nicht gefunden. Nichts geprüft.'; return }
 
     $remote = @'
@@ -62,9 +72,9 @@ echo ENDE
 '@
     $code = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($remote.Replace("`r", '')))
 
-    '=== 1 · Schlüssel im Projekt und im Benutzerprofil (nur Fingerabdrücke)'
+    '=== 1 · Schlüssel im Projekt-.ssh (nur Fingerabdrücke)'
     $FP = @{}
-    foreach ($ordner in (@([IO.Path]::Combine($Stamm, '.ssh'), [IO.Path]::Combine($HOME, '.ssh')) | Select-Object -Unique)) {
+    foreach ($ordner in (@([IO.Path]::Combine($Stamm, '.ssh')))) {
         if (-not (Test-Path -LiteralPath $ordner -PathType Container)) { '  {0}: nicht vorhanden' -f $ordner; continue }
         $pubs = @(Get-ChildItem -LiteralPath $ordner -Filter '*.pub' -File -ErrorAction SilentlyContinue)
         '  {0}: {1} .pub-Dateien' -f $ordner, $pubs.Count
@@ -88,7 +98,7 @@ echo ENDE
     foreach ($h in $Knoten) {
         ''
         '=== 2 · {0}' -f $h
-        $g = @(& ssh -v -G $h 2>&1 | ForEach-Object { "$_" })
+        $g = @(& ssh @sshArg -v -G $h 2>&1 | ForEach-Object { "$_" })
         $wert = { param($k) (($g | Where-Object { $_ -like "$k *" } | Select-Object -First 1) -replace "^$k ", '') }
         $gelesen = @($g | Where-Object { $_ -match 'Reading configuration data' } | ForEach-Object { $_ -replace '^.*Reading configuration data\s*', '' } | Select-Object -Unique)
         $quelle  = @($g | Where-Object { $_ -match 'line \d+: Applying options for' } | ForEach-Object { $_ -replace '^debug\d?:\s*', '' } | Select-Object -Unique)
@@ -96,7 +106,7 @@ echo ENDE
         '  Gelesene Konfigurationsdateien: {0}' -f $(if ($gelesen.Count) { $gelesen -join ' | ' } else { 'keine' })
         '  Passende Host-Blöcke: {0}' -f $(if ($quelle.Count) { $quelle -join ' | ' } else { 'keiner (nur Standardwerte)' })
 
-        $o = @(& ssh -v -n -T -o BatchMode=yes -o ConnectTimeout=15 $h "echo $code | base64 -d | bash" 2>&1 | ForEach-Object { "$_" })
+        $o = @(& ssh @sshArg -v -n -T -o BatchMode=yes -o ConnectTimeout=15 $h "echo $code | base64 -d | bash" 2>&1 | ForEach-Object { "$_" })
         $rc = $LASTEXITCODE
         $muster = '^(debug\d?:|OpenSSH_|Authenticated to|Transferred:|Bytes per second)'
         $dbg  = @($o | Where-Object { $_ -match $muster })

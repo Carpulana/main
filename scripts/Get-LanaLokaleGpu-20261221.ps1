@@ -1,15 +1,19 @@
 # Block LOKALE-GPU · R0 · nur lesen · 21.12.2026
 # Prüft, ob der PC mit seiner GPU kostenlos (ohne Cloud-GPU, ohne bezahlte API) Modelle für Lana KI rechnen kann:
-# GPU, Treiber, VRAM, laufende GPU-Prozesse, vorhandene lokale Modellserver (llama.cpp, LM Studio, Ollama,
-# ComfyUI), lauschende Ports, vorhandene Modelldateien (nur Name und Größe), RAM und freier Platz.
-# Startet nichts, installiert nichts, liest keine ENV-Dateien und keine Schlüssel.
+# GPU, Treiber, VRAM und GPU-Prozesse (nvidia-smi), lauschende Ports, RAM, freier Platz auf C: (Systemabfragen,
+# lesen keine Dateien) sowie Modellserver-Programme und .gguf-Modelle NUR unter C:\Carpuncle Cloud\Lana KI.
+# Regel 21.12.2026: kein Benutzerprofil, kein AppData, kein %TEMP%, keine anderen Laufwerke, keine PATH-Suche.
+# env und .ssh werden bei der Dateisuche ausgelassen. Startet nichts, installiert nichts, liest keine Schlüssel.
 # Läuft als ganzer Block oder zeilenweise eingefügt (alles steht in einem & { }).
 & {
     if ($PSVersionTable.PSVersion.Major -lt 7) { 'BLOCKED: Bitte in PowerShell 7 ausführen.'; return }
     Set-StrictMode -Off
     $ErrorActionPreference = 'Continue'
-    $Tools = 'C:\Carpuncle Cloud\Tools'
     $Stamm = 'C:\Carpuncle Cloud\Lana KI'
+    $Ausschluss = '(?i)\\Lana KI\\(env|\.ssh)(\\|$)'
+    # C:\Carpuncle Cloud\Tools liegt außerhalb. Nur auf $true setzen, wenn du das ausdrücklich freigibst.
+    $AuchTools = $false
+    $Tools = 'C:\Carpuncle Cloud\Tools'
 
     '=== 1 · GPU'
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
@@ -26,22 +30,13 @@
     }
 
     ''
-    '=== 2 · Lokale Modellserver (installiert?)'
-    foreach ($c in 'llama-server', 'ollama', 'lms', 'python', 'nvcc') {
-        $g = Get-Command $c -ErrorAction SilentlyContinue | Select-Object -First 1
-        '  {0,-13} {1}' -f $c, $(if ($g) { $g.Source } else { 'nicht im PATH' })
-    }
-    $orte = @(
-        [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'LM Studio'),
-        [IO.Path]::Combine($HOME, '.lmstudio'),
-        [IO.Path]::Combine($HOME, '.ollama'),
-        [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'Ollama')
-    ) | Where-Object { $_ }
-    foreach ($o in $orte) { if (Test-Path -LiteralPath $o) { '  vorhanden: {0}' -f $o } }
-    if (Test-Path -LiteralPath $Tools -PathType Container) {
-        $exe = @(Get-ChildItem -LiteralPath $Tools -Recurse -Depth 4 -File -Include 'llama-server.exe', 'llama-cli.exe', 'ollama.exe', 'main.py' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'main.py' -or $_.DirectoryName -match '(?i)comfy' })
-        foreach ($e in $exe | Select-Object -First 8) { '  in Tools: {0}' -f $e.FullName }
-    } else { '  {0}: nicht vorhanden' -f $Tools }
+    '=== 2 · Modellserver-Programme im Projektordner (ohne env und .ssh)'
+    $exe = @(Get-ChildItem -LiteralPath $Stamm -Recurse -Depth 5 -File -Include 'llama-server.exe', 'llama-cli.exe', 'ollama.exe', 'lms.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch $Ausschluss })
+    if (-not $exe.Count) { '  keine (llama-server, llama-cli, ollama, lms) unter {0}' -f $Stamm }
+    foreach ($e in $exe | Select-Object -First 8) { '  {0}' -f $e.FullName }
+    if ($AuchTools) {
+        foreach ($e in @(Get-ChildItem -LiteralPath $Tools -Recurse -Depth 4 -File -Include 'llama-server.exe', 'llama-cli.exe', 'ollama.exe' -ErrorAction SilentlyContinue) | Select-Object -First 8) { '  in Tools: {0}' -f $e.FullName }
+    } else { '  {0}: nicht durchsucht (außerhalb des Projektordners, wartet auf deine Entscheidung)' -f $Tools }
 
     ''
     '=== 3 · Lauschende Ports (Modellserver typisch: 1234 LM Studio, 11434 Ollama, 8080 llama.cpp, 8188 ComfyUI)'
@@ -57,12 +52,10 @@
 
     ''
     '=== 4 · Modelldateien (nur Name und Größe)'
-    $suche = @([IO.Path]::Combine($HOME, '.lmstudio', 'models'), [IO.Path]::Combine($HOME, '.cache', 'lm-studio', 'models'), $Tools, [IO.Path]::Combine($Stamm, 'models')) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
-    $gguf = @(foreach ($s in $suche) { Get-ChildItem -LiteralPath $s -Recurse -Depth 6 -File -Filter '*.gguf' -ErrorAction SilentlyContinue })
-    if (-not $gguf.Count) { '  keine .gguf-Dateien in: {0}' -f $(if ($suche) { $suche -join ', ' } else { '(keiner der Suchorte vorhanden)' }) }
+    $gguf = @(Get-ChildItem -LiteralPath $Stamm -Recurse -Depth 6 -File -Filter '*.gguf' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch $Ausschluss })
+    if ($AuchTools) { $gguf += @(Get-ChildItem -LiteralPath $Tools -Recurse -Depth 6 -File -Filter '*.gguf' -ErrorAction SilentlyContinue) }
+    if (-not $gguf.Count) { '  keine .gguf-Dateien unter {0}' -f $Stamm }
     foreach ($m in $gguf | Sort-Object Length -Descending | Select-Object -First 15) { '  {0,6:N1} GB  {1}' -f ($m.Length / 1GB), $m.FullName }
-    $oll = [IO.Path]::Combine($HOME, '.ollama', 'models', 'blobs')
-    if (Test-Path -LiteralPath $oll) { '  Ollama-Modelle gesamt: {0:N1} GB' -f ((Get-ChildItem -LiteralPath $oll -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB) }
 
     ''
     '=== 5 · RAM und Platz'
