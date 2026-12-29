@@ -69,7 +69,8 @@ function Join-LokalPfad {
         [Parameter(Mandatory)][string]$Kind
     )
     $trenner = if ($Basis -match '^[A-Za-z]:\\' -or $Basis.Contains('\')) { '\' } else { [IO.Path]::DirectorySeparatorChar }
-    return ($Basis.TrimEnd('\', '/') + $trenner + $Kind.TrimStart('\', '/'))
+    $kindNormalisiert = $Kind.TrimStart('\', '/').Replace('\', [string]$trenner).Replace('/', [string]$trenner)
+    return ($Basis.TrimEnd('\', '/') + $trenner + $kindNormalisiert)
 }
 
 function Write-Befund {
@@ -137,8 +138,9 @@ if ($StammOk) {
             $rev = @()
             foreach ($name in @('revision', 'rev', 'schema', 'updated_at', 'updated')) {
                 $prop = $json.PSObject.Properties[$name]
-                if ($null -ne $prop -and ($prop.Value -is [string] -or $prop.Value -is [int] -or $prop.Value -is [long] -or $prop.Value -is [double])) {
-                    $rev += "$name=$($prop.Value)"
+                if ($null -ne $prop -and ($prop.Value -is [string] -or $prop.Value -is [int] -or $prop.Value -is [long] -or $prop.Value -is [double] -or $prop.Value -is [datetime])) {
+                    $wert = if ($prop.Value -is [datetime]) { $prop.Value.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } else { $prop.Value }
+                    $rev += "$name=$wert"
                 }
             }
             if ($rev.Count -eq 0) {
@@ -171,8 +173,8 @@ if ($OhneNetz) {
         @{ Id = 'B03'; Url = 'https://gateway.lana-ki.app/mcp'; Erwartet = '401 missing_token, WWW-Authenticate Bearer' },
         @{ Id = 'B04'; Url = 'https://gateway.lana-ki.de/.well-known/oauth-protected-resource'; Erwartet = '200 resource https://gateway.lana-ki.de/mcp' },
         @{ Id = 'B05'; Url = 'https://auth.lana-ki.de/.well-known/oauth-authorization-server'; Erwartet = '200 issuer https://auth.lana-ki.de' },
-        @{ Id = 'B06'; Url = 'https://auth.lana-ki.de/oauth2/authorize'; Erwartet = '302 auf Cloudflare Access' },
-        @{ Id = 'B07'; Url = 'https://docs.lana-ki.de'; Erwartet = '302 auf Cloudflare Access' },
+        @{ Id = 'B06'; Url = 'https://auth.lana-ki.de/oauth2/authorize'; Erwartet = '302 auf Cloudflare Access; Team-Host manuell prüfen' },
+        @{ Id = 'B07'; Url = 'https://docs.lana-ki.de'; Erwartet = '302 auf Cloudflare Access; Team-Host manuell prüfen' },
         @{ Id = 'B08'; Url = 'https://memory.lana-ki.de/health'; Erwartet = '200 service=lana-memory' },
         @{ Id = 'B09'; Url = 'https://gateway.lana-ki.de/webhooks/cloudflare'; Erwartet = '405 Allow POST (vorhandener Webhook, nicht webhook.lana-ki.app)' },
         @{ Id = 'B10'; Url = 'https://webhook.lana-ki.app/'; Erwartet = 'am 29.12. kein Zoneneintrag; Handshake ohne Zertifikat' },
@@ -211,12 +213,34 @@ if ($OhneNetz) {
                 }
                 $allow = ''
                 if ($resp.Content.Headers.Allow.Count -gt 0) { $allow = ' Allow=' + ($resp.Content.Headers.Allow -join ',') }
-                $st = 'LIVE_VERIFIED'
+                $st = 'NEEDS_TEST'
+                if ($e.Id -in 'B01', 'B04', 'B05', 'B08') {
+                    $daten = $null
+                    try { $daten = ConvertFrom-Json -InputObject $body -AsHashtable -ErrorAction Stop } catch { }
+                    $gueltig = $false
+                    if ($daten -is [System.Collections.IDictionary]) {
+                        switch ($e.Id) {
+                            'B01' { $gueltig = $daten['status'] -is [string] -and $daten['status'] -ceq 'ok' -and $daten['mcp_endpoint'] -is [string] -and $daten['mcp_endpoint'] -ceq '/mcp' }
+                            'B04' { $gueltig = $daten['resource'] -is [string] -and $daten['resource'] -ceq 'https://gateway.lana-ki.de/mcp' }
+                            'B05' { $gueltig = $daten['issuer'] -is [string] -and $daten['issuer'] -ceq 'https://auth.lana-ki.de' }
+                            'B08' { $gueltig = $daten['service'] -is [string] -and $daten['service'] -ceq 'lana-memory' }
+                        }
+                    }
+                    $st = if ($code -eq 200 -and $gueltig) { 'PASS' } else { 'FEHLGESCHLAGEN' }
+                }
                 if ($e.Id -eq 'B02' -or $e.Id -eq 'B03') { $st = if ($code -eq 401 -and $auth -match 'Bearer') { 'PASS' } else { 'FEHLGESCHLAGEN' } }
-                if ($e.Id -eq 'B06' -or $e.Id -eq 'B07') { $st = if ($code -in 302, 303 -and $ziel -match 'cloudflareaccess') { 'PASS' } else { 'FEHLGESCHLAGEN' } }
-                if ($e.Id -eq 'B09') { $st = if ($code -eq 405) { 'PASS' } else { 'NEEDS_TEST' } }
+                if ($e.Id -eq 'B06' -or $e.Id -eq 'B07') {
+                    $location = $resp.Headers.Location
+                    $st = if ($code -in 302, 303 -and $null -ne $location -and $location.IsAbsoluteUri -and $location.Scheme -eq 'https') { 'NEEDS_TEST' } else { 'FEHLGESCHLAGEN' }
+                }
+                if ($e.Id -eq 'B09') { $st = if ($code -eq 405 -and $resp.Content.Headers.Allow -contains 'POST') { 'PASS' } else { 'FEHLGESCHLAGEN' } }
                 if ($e.Id -eq 'B10') { $st = 'NEEDS_TEST' }
                 if ($e.Id -eq 'B11') { $st = if ($code -eq 200 -and $titel -match 'Lana Hub') { 'RISIKO' } else { 'NEEDS_TEST' } }
+                if ($e.Id -eq 'B12') {
+                    $hatAuth = @($resp.Headers.WwwAuthenticate | Where-Object { $_.Scheme -ieq 'Bearer' -and $_.Parameter -match '(?:^|,)\s*realm\s*=\s*"?lana-hub"?(?:\s*,|$)' }).Count -gt 0
+                    $st = if ($code -eq 401 -and $hatAuth) { 'PASS' } else { 'FEHLGESCHLAGEN' }
+                }
+                if ($e.Id -in 'B13', 'B14', 'B15') { $st = if ($code -eq 200) { 'NEEDS_TEST' } else { 'FEHLGESCHLAGEN' } }
                 if ($e.Id -eq 'B16') { $st = if ($code -eq 502) { 'FEHLGESCHLAGEN' } else { 'NEEDS_TEST' } }
                 Write-Befund $e.Id $st ("{0} → HTTP {1}, {2:N0} B{3}{4}{5}{6}   [Erwartet: {7}]" -f $e.Url, $code, $len, $titel, $ziel, $auth, $allow, $e.Erwartet)
                 $resp.Dispose()
@@ -257,12 +281,17 @@ if ($OhneSsh) {
         foreach ($alias in ($aliase | Select-Object -Unique)) {
             $nr++
             $id = 'C{0:D2}' -f $nr
-            $out = & ssh -F $sshConfig -o BatchMode=yes -o ConnectTimeout=$TimeoutSek -o StrictHostKeyChecking=yes $alias 'hostnamectl --static 2>/dev/null || hostname' 2>&1
+            $out = & ssh -F $sshConfig -o BatchMode=yes -o ConnectTimeout=$TimeoutSek -o StrictHostKeyChecking=yes -o UpdateHostKeys=no $alias 'hostnamectl --static 2>/dev/null || hostname' 2>$null
             if ($LASTEXITCODE -ne 0) {
-                Write-Befund $id 'FEHLGESCHLAGEN' ("{0}: ssh Exit {1}: {2}" -f $alias, $LASTEXITCODE, (($out | Select-Object -Last 1) -join ' '))
+                Write-Befund $id 'FEHLGESCHLAGEN' ("{0}: ssh Exit {1}" -f $alias, $LASTEXITCODE)
                 continue
             }
-            $hostName = ($out | Select-Object -First 1).ToString().Trim()
+            $hostName = $out | Select-Object -First 1
+            if ($null -eq $hostName -or [string]::IsNullOrWhiteSpace([string]$hostName)) {
+                Write-Befund $id 'FEHLGESCHLAGEN' ("{0}: ssh lieferte keinen Hostnamen." -f $alias)
+                continue
+            }
+            $hostName = ([string]$hostName).Trim()
             $st = if ($hostName -ceq $alias) { 'LIVE_VERIFIED' } else { 'WIDERSPRUCH' }
             Write-Befund $id $st ("{0}: Hostname '{1}'" -f $alias, $hostName)
         }
