@@ -358,6 +358,18 @@ Messung, Änderungen, Testergebnis, offene Blocker.
 - TokenPlus normaler API-Key wurde laut PowerShell-Ausgabe in tokenplus.env gespeichert.
   Verwaltungsschlüsselstatus separat überprüfen.
 
+### Messung 29.12.2026, 21:29–21:33 Europe/Berlin (Cloud-Sitzung, nur gelesen)
+
+Details: `audit/2026-12-29-cloudflare-umgebung.md`. Vor Nutzung erneut prüfen.
+
+- Gateway ist der Worker `ai-gateway-proxy` auf `gateway.lana-ki.de` und `gateway.lana-ki.app`. MCP antwortet mit 401 und Bearer.
+- OAuth-Aussteller ist `https://auth.lana-ki.de`. Der Authorize-Pfad leitet auf Cloudflare Access um.
+- `webhook.lana-ki.app` hat in der Zone keinen DNS-Eintrag. Vorhandener Webhook: POST `https://gateway.lana-ki.de/webhooks/cloudflare`.
+- `hub.lana-ki.app` ist ohne Access erreichbar; die API verlangt einen eigenen Bearer.
+- D1 `lana-memory`: Schema 13 Tabellen, Metadaten weiter `num_tables=0`.
+- AI Gateway `lana-ai-gateway`: Authentifizierung eingeschaltet.
+- `app.carpu.eu` lieferte um 21:30 Europe/Berlin HTTP 502 und um 21:58 Europe/Berlin HTTP 530 (`error code: 1033`). Tunnel `lana-cloud` und `lana-pixel-ssh` waren um 21:30 `healthy`.
+
 ## 15. Offene Widersprüche (benennen, nicht eigenmächtig auflösen)
 
 | ID | Widerspruch |
@@ -366,7 +378,11 @@ Messung, Änderungen, Testergebnis, offene Blocker.
 | W2 | `CLAUDE.md` und `ARBEITSREGELN.md` sind als Projektdateien genannt, fehlen aber in der Ordnerliste vom 06.12.2026. Neu in der Liste: `1README.md`, `Konfigurations.JSON`, `cloud.txt`, `Erweiterte Einstellungen.md`, `Carpuncle-Cloud-Lana-KI-Entwicklungs-KI-Architektur.md`. |
 | W3 | Regel „keine neuen Tunnel“: In Cloudflare existieren zwei Tunnel (`lana-cloud` für `app.carpu.eu`, `lana-pixel-ssh` für `pixel-ssh.carpuncle.eu`). Bestand, nicht neu – Status klären. |
 | W4 | Gedächtnistrennung: D1 `lana-memory` enthält eine Tabelle `character_memory` (Spielgedächtnis im Lana-Speicher). |
-| W5 | D1 `lana-memory` meldet über die Metadaten 0 Tabellen, das Schema enthält jedoch 7 Tabellen. |
+| W5 | D1 `lana-memory` meldet über die Metadaten 0 Tabellen. Am 08.12.2026 hatte das Schema 6 Tabellen, am 29.12.2026 13 Tabellen. |
+| W11 | Anfrage 29.12.2026: Gateway-Server sei `carpuncle-laptop`. Live ist das öffentliche Gateway der Worker `ai-gateway-proxy`. Produktionsregel: kein Betrieb abhängig vom Laptop. |
+| W12 | Anfrage 29.12.2026: alle Webhooks auf `https://webhook.lana-ki.app/`. In der Zone fehlt dieser Name. Vorhanden ist POST `https://gateway.lana-ki.de/webhooks/cloudflare`. |
+| W13 | Access-App „Lana“ für `gateway.lana-ki.de/mcp` ist ein Lesezeichen. MCP verlangt Bearer, nicht Access. `hub.lana-ki.app` hat kein Access, die API einen eigenen Bearer. |
+| W14 | Anfrage 29.12.2026: intern Worker und `*.carpu.org`. In der Zone gibt es keinen Wildcard-Eintrag. Route ist nur `carpu.org/*` auf `lana-ki-landing`. |
 
 ## 16. Wichtigstes Entwicklungsziel
 
