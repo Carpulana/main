@@ -368,7 +368,7 @@ Details: `audit/2026-12-29-cloudflare-umgebung.md`. Vor Nutzung erneut prüfen.
 - `hub.lana-ki.app` ist ohne Access erreichbar; die API verlangt einen eigenen Bearer.
 - D1 `lana-memory`: Schema 13 Tabellen, Metadaten weiter `num_tables=0`.
 - AI Gateway `lana-ai-gateway`: Authentifizierung eingeschaltet.
-- `app.carpu.eu` lieferte HTTP 502. Tunnel `lana-cloud` und `lana-pixel-ssh` waren `healthy`.
+- `app.carpu.eu` lieferte um 21:30 Europe/Berlin HTTP 502 und um 21:58 Europe/Berlin HTTP 530 (`error code: 1033`). Tunnel `lana-cloud` und `lana-pixel-ssh` waren um 21:30 `healthy`.
 
 ## 15. Offene Widersprüche (benennen, nicht eigenmächtig auflösen)
 

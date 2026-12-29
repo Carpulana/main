@@ -15,8 +15,8 @@ Kein Self-Hosted-Worker verbunden. Lana-MCP in dieser Sitzung nicht angemeldet.
 - `GET https://gateway.lana-ki.de/` → 200, `mcp_endpoint` `/mcp`, Webhook-Pfad `/webhooks/cloudflare`.
 - `GET https://gateway.lana-ki.de/mcp` und `https://gateway.lana-ki.app/mcp` → 401 `missing_token`, Bearer.
 - OAuth-Metadaten: Aussteller `https://auth.lana-ki.de`, Authorize und Token dort, Ressourcen beide Gateway-MCP-URLs.
-- `https://auth.lana-ki.de/oauth2/authorize` → 302 auf Cloudflare Access.
-- `https://docs.lana-ki.de` → 302 auf Cloudflare Access.
+- `https://auth.lana-ki.de/oauth2/authorize` → 302 auf `https://lana-ki.cloudflareaccess.com/cdn-cgi/access/login/auth.lana-ki.de`.
+- `https://docs.lana-ki.de` → 302 auf `https://lana-ki.cloudflareaccess.com/cdn-cgi/access/login/docs.lana-ki.de`.
 - `https://memory.lana-ki.de/health` → 200, `service=lana-memory`, `revision=93`.
 - `GET https://gateway.lana-ki.de/webhooks/cloudflare` → 405, `Allow: POST`.
 - `https://hub.lana-ki.app/` → 200, Titel `Lana Hub`, ohne Access-Umleitung.
@@ -31,7 +31,7 @@ Kein Self-Hosted-Worker verbunden. Lana-MCP in dieser Sitzung nicht angemeldet.
 - In Zone `lana-ki.app` kein DNS-Eintrag `webhook.lana-ki.app` und kein Wildcard.
 - `https://webhook.lana-ki.app/` aus dieser Sitzung: TLS-Handshake ohne Zertifikat.
 - In Zone `carpu.org` kein Eintrag `*.carpu.org` und kein `www.carpu.org`. Route nur `carpu.org/*` → `lana-ki-landing`.
-- `https://app.carpu.eu` → 502. CNAME zeigt auf den Tunnel `lana-cloud`.
+- `https://app.carpu.eu` lieferte um 21:30 Europe/Berlin HTTP 502 und um 21:58 Europe/Berlin HTTP 530, `error code: 1033`. Der CNAME zeigt auf den Tunnel `lana-cloud`.
 - Worker ohne eigene Custom Domain in der Domain-Liste: unter anderem `lana-ki`, `lana-ki-mcp-proxy`, `lana-discord`, `lana-ai-router`, `lana-gedaechtnis`.
 
 ## Widersprüche zu dieser Anfrage
