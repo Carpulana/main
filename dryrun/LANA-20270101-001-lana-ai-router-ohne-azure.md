@@ -1,6 +1,6 @@
 # DryRun LANA-20270101-001 – lana-ai-router ohne Azure
 
-Stufe: **R3** (Cloudflare-Deploy). Stand: 01.01.2027. Status: **NICHT AUSGEFÜHRT** – nur vorbereitet.
+Stufe: **R3** (Cloudflare-Deploy). Stand: 01.01.2027. Status: **OK – ausgerollt 01.01.2027 22:22 UTC** (Einzelfreigabe „Router ausrollen“, Abschnitt 8).
 Anlass: Entscheidung, die Azure-Ressource `carpu-2551-resource` gelöscht zu lassen
 (endgültige Löschung laut Azure ab 23.12.2026, 21:23 UTC; ob sie erfolgt ist, NICHT GEPRÜFT).
 
@@ -72,3 +72,18 @@ Apply ab.
 
 Version 19 (`9bb2fc3a-86d7-4a50-b9df-c41e3adffb52`) wieder mit 100 % ausrollen. Das geht ohne neuen Upload,
 und die Secrets bleiben unverändert.
+
+## 8. Ergebnis Apply (01.01.2027)
+
+| Schritt | Ergebnis |
+|---|---|
+| Vorbedingung | OK – aktiv Version 19 `9bb2fc3a-…` mit 100 %, zugleich neueste Version; Code-SHA `8c5ae5d0…` |
+| Upload | OK – Version 20 `f38d3a23-7053-4e6e-8be8-749f8eda6d1c`; alle 17 Bindings per `inherit` (strict) übernommen, keine Secret-Werte gesendet |
+| Bindings-Readback | OK – 17 Namen und Typen identisch mit Version 19 |
+| Deployment | OK – `5874c5b9-e06a-425f-97e6-50fd1a1869c7`, 22:22:41 UTC, Version 20 mit 100 % |
+| Code-Readback | OK – 380 Zeilen, SHA-256 `868275b0…`, `azure: 0` in `PROVIDER_BUDGETS` |
+| Funktionstest | NICHT AUSGEFÜHRT – `/health` von außen nicht erreichbar; Modellaufruf kostet Geld und braucht eigene Freigabe |
+
+Wirksame Reihenfolge laut Code: `groq → nvidia → xai`. Nachweisstufe: IMPLEMENTIERT und auf Codeebene verifiziert, nicht im Betrieb GETESTET.
+
+Rücksetzweg: Version 19 `9bb2fc3a-86d7-4a50-b9df-c41e3adffb52` mit 100 % ausrollen.
