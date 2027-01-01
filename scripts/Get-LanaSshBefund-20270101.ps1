@@ -21,7 +21,7 @@
     zeilenweises Einfügen in die Konsole funktioniert und StrictMode nicht in der Konsole bleibt.
 
 .EXAMPLE
-    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20261221.ps1"
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20270101.ps1"
 #>
 [CmdletBinding()]
 param(
@@ -73,7 +73,7 @@ param(
     function Read-SshConfig([string]$Datei) {
         $liste = [System.Collections.Generic.List[object]]::new(); $akt = $null
         foreach ($l in [IO.File]::ReadAllLines($Datei)) {
-            $m = [regex]::Match($l, '^\s*(Host|HostName|User|Port|ProxyJump|IdentityFile)\s*[= ]\s*(.+?)\s*$', 'IgnoreCase')
+            $m = [regex]::Match($l, '^\s*(Host|HostName|User|Port|ProxyJump|IdentityFile)(?:\s*=\s*|\s+)(.+?)\s*$', 'IgnoreCase')
             if (-not $m.Success) { continue }
             $k = $m.Groups[1].Value.ToLowerInvariant(); $w = $m.Groups[2].Value.Trim('"')
             if ($k -eq 'host') {
@@ -104,12 +104,18 @@ param(
 
     # ---------------------------------------------------------------------------------
     Write-Abschnitt 'TEIL 2 – SSH-config-Kopien im ENV-Ordner (Host, HostName, User, Port, ProxyJump, IdentityFile-Pfad)'
+    $Flags = [ordered]@{ ReparsePoint = 0x400; Offline = 0x1000; RecallOnOpen = 0x40000; Pinned = 0x80000; Unpinned = 0x100000; RecallOnDataAccess = 0x400000 }
+    $maske = 0; foreach ($v in $Flags.Values) { $maske = $maske -bor $v }
+    $nachladen = 0x1000 -bor 0x40000 -bor 0x400000   # Offline, RecallOnOpen, RecallOnDataAccess: Inhalt würde aus der Cloud geholt
     $EnvPfad = Join-Path $ProjektStamm 'env'
+    $Erfassung = 'vollständig'
     if (-not (Test-Path -LiteralPath $EnvPfad -PathType Container)) {
         Write-Befund 'FEHLGESCHLAGEN' "ENV-Ordner nicht gefunden: $EnvPfad"
-        $alle = @()
+        $alle = @(); $Erfassung = 'ENV-Ordner fehlt'
     } else {
-        $alle = @(Get-ChildItem -LiteralPath $EnvPfad -File -Recurse -Force -ErrorAction SilentlyContinue)
+        $EnumFehler = @()
+        $alle = @(Get-ChildItem -LiteralPath $EnvPfad -File -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable EnumFehler)
+        if ($EnumFehler.Count) { $Erfassung = '{0} Zugriffsfehler beim Auflisten' -f $EnumFehler.Count; Write-Befund 'FEHLGESCHLAGEN' ("ENV-Ordner nicht vollständig erfasst: {0}." -f $Erfassung) }
     }
     $kopien = @($alle | Where-Object { $_.FullName -match '[\\/]\.ssh[\\/]' -and $_.Name -match '^config' } | Sort-Object LastWriteTime -Descending)
     Write-Befund 'NUR LESEN' ("{0} config-Datei(en) unter einem .ssh-Ordner im ENV-Ordner." -f $kopien.Count)
@@ -117,7 +123,8 @@ param(
     $Aliasse = [ordered]@{}
     foreach ($k in $kopien) {
         $rel = Hide-Pfad ([IO.Path]::GetRelativePath($EnvPfad, $k.FullName))
-        $eintraege = Read-SshConfig $k.FullName
+        if (([int]$k.Attributes -band $nachladen) -ne 0) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: Cloud-Platzhalter, Inhalt nicht gelesen (würde nachgeladen)." -f $rel); continue }
+        try { $eintraege = Read-SshConfig $k.FullName } catch { Write-Befund 'FEHLGESCHLAGEN' ("{0}: nicht lesbar ({1})." -f $rel, $_.Exception.GetType().Name); continue }
         Write-Host ('  {0}  ({1:yyyy-MM-dd HH:mm}, {2} Host-Einträge)' -f $rel, $k.LastWriteTime, $eintraege.Count) -ForegroundColor DarkGray
         foreach ($e in $eintraege) {
             $schluessel = '{0}|{1}|{2}|{3}|{4}|{5}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $e.IdentityFile
@@ -134,19 +141,33 @@ param(
             $e = $a.E
             $idTxt = '-'
             if ($e.IdentityFile) {
-                $pfad = $e.IdentityFile -replace '^~', $HOME -replace '%d', $HOME
-                $imProjekt = $pfad.StartsWith($ProjektStamm, [StringComparison]::OrdinalIgnoreCase)
+                $pfad = ($e.IdentityFile -replace '^~', $HOME -replace '%d', $HOME) -replace '/', '\'
+                $imProjekt = $false
+                try {
+                    $voll = [IO.Path]::GetFullPath($pfad)
+                    $stammVoll = [IO.Path]::GetFullPath($ProjektStamm).TrimEnd('\') + '\'
+                    $imProjekt = $voll.StartsWith($stammVoll, [StringComparison]::OrdinalIgnoreCase)
+                    $pfad = $voll
+                } catch { $imProjekt = $false }
                 $da = $imProjekt -and (Test-Path -LiteralPath $pfad -PathType Leaf)
                 $idTxt = '{0} ({1})' -f (Hide-Pfad $e.IdentityFile), $(if (-not $imProjekt) { 'außerhalb Projekt, nicht geprüft' } elseif ($da) { 'vorhanden' } else { 'FEHLT' })
             }
             Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $a.Kopien.Count, $idTxt)
         }
         $hostNamen = @($Aliasse.Values | ForEach-Object { $_.E.Host })
-        $mehrdeutig = @($hostNamen | Group-Object | Where-Object Count -gt 1)
-        foreach ($g in $mehrdeutig) { Write-Befund 'WIDERSPRUCH' ("Alias {0} hat in den Kopien {1} verschiedene Definitionen." -f $g.Name, $g.Count) }
+        # je einzelnem Alias die verschiedenen Zieldefinitionen zählen (Host-Zeilen können mehrere Aliasse tragen)
+        $JeAlias = @{}
+        foreach ($a in $Aliasse.Values) {
+            $ziel = '{0}|{1}|{2}|{3}|{4}' -f $a.E.HostName, $a.E.User, $a.E.Port, $a.E.ProxyJump, $a.E.IdentityFile
+            foreach ($n in ($a.E.Host -split '\s+' | Where-Object { $_ -and $_ -notmatch '[*?]' })) {
+                if (-not $JeAlias.ContainsKey($n)) { $JeAlias[$n] = [System.Collections.Generic.HashSet[string]]::new() }
+                [void]$JeAlias[$n].Add($ziel)
+            }
+        }
+        foreach ($n in ($JeAlias.Keys | Sort-Object)) { if ($JeAlias[$n].Count -gt 1) { Write-Befund 'WIDERSPRUCH' ("Alias {0} hat in den Kopien {1} verschiedene Zieldefinitionen." -f $n, $JeAlias[$n].Count) } }
         $projektCfg = Join-Path (Join-Path $ProjektStamm '.ssh') 'config'
         $projektHosts = @()
-        if (Test-Path -LiteralPath $projektCfg -PathType Leaf) { $projektHosts = @((Read-SshConfig $projektCfg) | ForEach-Object { $_.Host -split '\s+' }) }
+        if ((Test-Path -LiteralPath $projektCfg -PathType Leaf) -and (([int](Get-Item -LiteralPath $projektCfg -Force).Attributes -band $nachladen) -eq 0)) { $projektHosts = @((Read-SshConfig $projektCfg) | ForEach-Object { $_.Host -split '\s+' }) }
         $nurKopie = @($hostNamen | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ -notmatch '[*?]' -and $_ -notin $projektHosts } | Sort-Object -Unique)
         if ($nurKopie.Count) { Write-Befund 'FEHLT' ("Nur in Kopien, nicht in der Projekt-Config: {0}" -f ($nurKopie -join ', ')) }
         else { Write-Befund 'OK' 'Alle Aliasse der Kopien stehen auch in der Projekt-Config.' }
@@ -154,10 +175,10 @@ param(
 
     # ---------------------------------------------------------------------------------
     Write-Abschnitt 'TEIL 3 – Cloud-/Reparse-Attribute im ENV-Ordner, je Ordner'
-    $Flags = [ordered]@{ ReparsePoint = 0x400; Offline = 0x1000; RecallOnOpen = 0x40000; Pinned = 0x80000; Unpinned = 0x100000; RecallOnDataAccess = 0x400000 }
-    $maske = 0; foreach ($v in $Flags.Values) { $maske = $maske -bor $v }
     $betroffen = @($alle | Where-Object { ([int]$_.Attributes -band $maske) -ne 0 })
-    if ($betroffen.Count -eq 0) {
+    if ($betroffen.Count -eq 0 -and $Erfassung -ne 'vollständig') {
+        Write-Befund 'NICHT AUSGEFÜHRT' ("Kein Befund möglich, Erfassung unvollständig: {0}." -f $Erfassung)
+    } elseif ($betroffen.Count -eq 0) {
         Write-Befund 'OK' 'Keine Datei mit Cloud-/Reparse-Attribut.'
     } else {
         Write-Befund 'SECRET_RISK' ("{0} Dateien mit Cloud-/Reparse-Attribut." -f $betroffen.Count)

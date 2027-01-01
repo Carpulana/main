@@ -83,7 +83,9 @@
         '=== 5 · Schreiben'
         $bytes = [IO.File]::ReadAllBytes($Datei)
         $bom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
-        $text = [Text.UTF8Encoding]::new($false).GetString($bytes, $(if ($bom) { 3 } else { 0 }), $bytes.Length - $(if ($bom) { 3 } else { 0 }))
+        if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) { 'FEHLGESCHLAGEN: Datei ist UTF-16 codiert, nur UTF-8 wird unterstützt. Nichts geändert.'; return }
+        try { $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes, $(if ($bom) { 3 } else { 0 }), $bytes.Length - $(if ($bom) { 3 } else { 0 })) }
+        catch { 'FEHLGESCHLAGEN: Datei ist kein gültiges UTF-8 (z. B. ANSI). Nichts geändert, damit andere Werte nicht verfälscht werden.'; return }
         $nl = if ($text.Contains("`r`n")) { "`r`n" } elseif ($text.Contains("`n")) { "`n" } else { "`r`n" }
         $zeile = '{0}={1}' -f $Name, $p1
         if ($treffer.Count -eq 1) {
@@ -95,11 +97,12 @@
             if ($neu.Length -gt 0 -and -not $neu.EndsWith("`n")) { $neu += $nl }
             $neu += $zeile + $nl
         }
+        $ok = $true
+        try {
         [IO.File]::WriteAllText($Datei, $neu, [Text.UTF8Encoding]::new($bom))
         $neu = $null; $zeile = $null; $text = $null
 
         '=== 6 · Readback'
-        $ok = $true
         $nachher = & $namen $Datei
         $neuTreffer = @($nachher | Where-Object { $_.Name -eq $Name })
         if ($neuTreffer.Count -ne 1) { $ok = $false; '  FEHLGESCHLAGEN  {0} steht {1}-mal in der Datei.' -f $Name, $neuTreffer.Count }
@@ -114,6 +117,10 @@
         $rest = @($nachher | ForEach-Object { $_.Name } | Where-Object { $_ -ne $Name } | Sort-Object)
         if (($alt -join ',') -ne ($rest -join ',')) { $ok = $false; '  FEHLGESCHLAGEN  Andere Variablen haben sich verändert.' }
         else { '  OK  Übrige {0} Variablen unverändert vorhanden.' -f $rest.Count }
+        } catch {
+            $ok = $false
+            '  FEHLGESCHLAGEN  Fehler beim Schreiben oder Readback ({0}).' -f $_.Exception.GetType().Name
+        }
 
         if (-not $ok) {
             Copy-Item -LiteralPath $bak -Destination $Datei -Force

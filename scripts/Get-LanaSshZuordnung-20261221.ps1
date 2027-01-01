@@ -17,7 +17,7 @@
     $AuchStandardConfig = $false
     $Cfg = [IO.Path]::Combine($Stamm, '.ssh', 'config')
     $KH  = [IO.Path]::Combine($Stamm, '.ssh', 'known_hosts')
-    $sshArg = if ($AuchStandardConfig) { @() } else { @('-F', $Cfg, '-o', "UserKnownHostsFile=$KH", '-o', 'IdentitiesOnly=yes') }
+    $sshArg = if ($AuchStandardConfig) { @() } else { @('-F', $Cfg, '-o', "UserKnownHostsFile=`"$KH`"", '-o', 'IdentitiesOnly=yes') }   # known_hosts-Pfad hat Leerzeichen: für OpenSSH in Anführungszeichen
     if (-not $AuchStandardConfig) {
         '  Projekt-Config: {0} ({1}) · Projekt-known_hosts: {2} ({3})' -f $Cfg, $(if (Test-Path -LiteralPath $Cfg) { 'vorhanden' } else { 'FEHLT' }), $KH, $(if (Test-Path -LiteralPath $KH) { 'vorhanden' } else { 'FEHLT' })
     }
@@ -35,12 +35,13 @@ fi
 for u in carpu-gateway-link.service lana-fleet-report.service lana-fleet-report.timer carpu-world.service; do
   [ "$(systemctl show "$u" -p LoadState --value 2>/dev/null)" = loaded ] || continue
   echo "DIENST $u: $(systemctl show "$u" -p ActiveState --value)/$(systemctl show "$u" -p SubState --value) · Ergebnis $(systemctl show "$u" -p Result --value) · Neustarts $(systemctl show "$u" -p NRestarts --value) · aktiv seit $(systemctl show "$u" -p ActiveEnterTimestamp --value)"
-  x=$(systemctl show "$u" -p ExecStart --value 2>/dev/null | sed -nE 's/.*argv\[\]=([^;]*) ;.*/\1/p' | head -1)
-  [ -n "$x" ] && echo "  Start: $x" | maske | cut -c1-220
+  x=$(systemctl show "$u" -p ExecStart --value 2>/dev/null | sed -nE 's/.*path=([^ ;]*) ;.*/\1/p' | head -1)
+  [ -n "$x" ] && echo "  Startprogramm (ohne Argumente): $x" | cut -c1-200
   wd=$(systemctl show "$u" -p WorkingDirectory --value 2>/dev/null); [ -n "$wd" ] && echo "  Arbeitsordner: $wd"
   ef=$(systemctl show "$u" -p EnvironmentFiles --value 2>/dev/null | sed -E 's/ \(ignore_errors=[a-z]+\)//g'); [ -n "$ef" ] && echo "  ENV-Dateien (nur Pfad): $ef"
   case "$u" in *.timer) echo "  zuletzt ausgelöst: $(systemctl show "$u" -p LastTriggerUSec --value)";; esac
-  $S journalctl -u "$u" -n 5 --no-pager -o short-iso 2>/dev/null | maske | cut -c1-200 | sed 's/^/  Log /'
+  # Keine Logzeilen ausgeben (können Secrets enthalten): nur Zeitpunkt des letzten Eintrags und Anzahl Einträge in 24 h.
+  echo "  Log: letzter Eintrag $($S journalctl -u "$u" -n 1 --no-pager -o short-iso 2>/dev/null | tail -1 | cut -d' ' -f1) · Einträge in 24 h: $($S journalctl -u "$u" --since -24h --no-pager -q 2>/dev/null | wc -l)"
 done
 echo "Lauschende Ports (Auswahl): $(ss -Hltn 2>/dev/null | awk '{print $4}' | grep -oE ':(8030|8031|8080|8081|8090|18080|18081|18090)$' | sort -u | tr '\n' ' ')"
 wd=$(systemctl show carpu-world.service -p WorkingDirectory --value 2>/dev/null)

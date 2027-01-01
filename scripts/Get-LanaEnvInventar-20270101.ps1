@@ -20,9 +20,9 @@
     Geschrieben, verschoben oder übertragen wird nichts.
 
 .EXAMPLE
-    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20261220.ps1"
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20270101.ps1"
 .EXAMPLE
-    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20261220.ps1" -Knoten alias1,alias2
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20270101.ps1" -Knoten alias1,alias2
 #>
 [CmdletBinding()]
 param(
@@ -342,8 +342,10 @@ if ($OhneSsh) {
         foreach ($alias in $Knoten) {
             Write-Host ''
             Write-Host "--- $alias" -ForegroundColor White
-            $cfgArg = @()
-            if ($ProjektAliasse -contains $alias) { $cfgArg = @('-F', $ProjektSshConfig) }
+            # Regel 21.12.2026: nur Projekt-Config und Projekt-known_hosts; Aliasse außerhalb der Projekt-Config werden nicht verbunden.
+            if ($ProjektAliasse -notcontains $alias) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: steht nicht in {1}, nicht verbunden." -f $alias, $ProjektSshConfig); continue }
+            $ProjektKnownHosts = Join-Path (Join-Path $ProjektStamm '.ssh') 'known_hosts'
+            $cfgArg = @('-F', $ProjektSshConfig, '-o', "UserKnownHostsFile=`"$ProjektKnownHosts`"", '-o', 'IdentitiesOnly=yes')
             $out = @(& ssh @cfgArg -n -T -o BatchMode=yes -o ConnectTimeout=$TimeoutSek -o StrictHostKeyChecking=yes $alias $befehl 2>&1 | ForEach-Object { "$_" })
             if ($LASTEXITCODE -ne 0 -or -not ($out -contains 'ENDE')) {
                 $fehler = ($out | Where-Object { $_ -notmatch '^(VAR|ENVFILE|UNIT|UNITVAR|HOST|BENUTZER) ' } | Select-Object -First 2) -join ' | '

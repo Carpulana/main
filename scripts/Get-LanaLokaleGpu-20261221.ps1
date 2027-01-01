@@ -31,7 +31,11 @@
 
     ''
     '=== 2 · Modellserver-Programme im Projektordner (ohne env und .ssh)'
-    $exe = @(Get-ChildItem -LiteralPath $Stamm -Recurse -Depth 5 -File -Include 'llama-server.exe', 'llama-cli.exe', 'ollama.exe', 'lms.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch $Ausschluss })
+    # env und .ssh werden gar nicht betreten: Rekursion nur ab den übrigen Unterordnern, Stammdateien separat.
+    $Wurzeln = @(Get-ChildItem -LiteralPath $Stamm -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @('env', '.ssh') })
+    $Dateien = @(Get-ChildItem -LiteralPath $Stamm -File -ErrorAction SilentlyContinue) + @($Wurzeln | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -Depth 5 -File -ErrorAction SilentlyContinue })
+    $Dateien = @($Dateien | Where-Object { $_.FullName -notmatch $Ausschluss })
+    $exe = @($Dateien | Where-Object { $_.Name -in @('llama-server.exe', 'llama-cli.exe', 'ollama.exe', 'lms.exe') })
     if (-not $exe.Count) { '  keine (llama-server, llama-cli, ollama, lms) unter {0}' -f $Stamm }
     foreach ($e in $exe | Select-Object -First 8) { '  {0}' -f $e.FullName }
     if ($AuchTools) {
@@ -52,7 +56,7 @@
 
     ''
     '=== 4 · Modelldateien (nur Name und Größe)'
-    $gguf = @(Get-ChildItem -LiteralPath $Stamm -Recurse -Depth 6 -File -Filter '*.gguf' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch $Ausschluss })
+    $gguf = @($Dateien | Where-Object { $_.Extension -eq '.gguf' })
     if ($AuchTools) { $gguf += @(Get-ChildItem -LiteralPath $Tools -Recurse -Depth 6 -File -Filter '*.gguf' -ErrorAction SilentlyContinue) }
     if (-not $gguf.Count) { '  keine .gguf-Dateien unter {0}' -f $Stamm }
     foreach ($m in $gguf | Sort-Object Length -Descending | Select-Object -First 15) { '  {0,6:N1} GB  {1}' -f ($m.Length / 1GB), $m.FullName }

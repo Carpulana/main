@@ -1,5 +1,5 @@
 # =====================================================================================
-# Einfügeblock: legt Get-LanaEnvInventar-20261220.ps1 an (nur neu, überschreibt nichts),
+# Einfügeblock: legt Get-LanaEnvInventar-20270101.ps1 an (nur neu, überschreibt nichts),
 # prüft die SHA-256-Prüfsumme und startet das Skript (nur lesend).
 # Den GESAMTEN Inhalt dieser Datei in PowerShell 7 einfügen. Funktioniert auch, wenn die
 # Konsole Zeile für Zeile ausführt (alles steht in einem einzigen Block & { ... }).
@@ -7,8 +7,8 @@
 & {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$Ziel = 'C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20261220.ps1'
-$Soll = 'f1cbc6a56b247471582fcea4ab34b665d98ca71717d4c9e1db102b40a1331a8b'
+$Ziel = 'C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20270101.ps1'
+$Soll = 'd0bd2b517b5a0a06074738ed113ef1d039621b394c5cb734d159c0212ead416b'
 $Inhalt = @'
 #Requires -Version 7
 <#
@@ -32,9 +32,9 @@ $Inhalt = @'
     Geschrieben, verschoben oder übertragen wird nichts.
 
 .EXAMPLE
-    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20261220.ps1"
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20270101.ps1"
 .EXAMPLE
-    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20261220.ps1" -Knoten alias1,alias2
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20270101.ps1" -Knoten alias1,alias2
 #>
 [CmdletBinding()]
 param(
@@ -354,8 +354,10 @@ if ($OhneSsh) {
         foreach ($alias in $Knoten) {
             Write-Host ''
             Write-Host "--- $alias" -ForegroundColor White
-            $cfgArg = @()
-            if ($ProjektAliasse -contains $alias) { $cfgArg = @('-F', $ProjektSshConfig) }
+            # Regel 21.12.2026: nur Projekt-Config und Projekt-known_hosts; Aliasse außerhalb der Projekt-Config werden nicht verbunden.
+            if ($ProjektAliasse -notcontains $alias) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: steht nicht in {1}, nicht verbunden." -f $alias, $ProjektSshConfig); continue }
+            $ProjektKnownHosts = Join-Path (Join-Path $ProjektStamm '.ssh') 'known_hosts'
+            $cfgArg = @('-F', $ProjektSshConfig, '-o', "UserKnownHostsFile=`"$ProjektKnownHosts`"", '-o', 'IdentitiesOnly=yes')
             $out = @(& ssh @cfgArg -n -T -o BatchMode=yes -o ConnectTimeout=$TimeoutSek -o StrictHostKeyChecking=yes $alias $befehl 2>&1 | ForEach-Object { "$_" })
             if ($LASTEXITCODE -ne 0 -or -not ($out -contains 'ENDE')) {
                 $fehler = ($out | Where-Object { $_ -notmatch '^(VAR|ENVFILE|UNIT|UNITVAR|HOST|BENUTZER) ' } | Select-Object -First 2) -join ' | '
