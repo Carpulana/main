@@ -1,5 +1,5 @@
 # =====================================================================================
-# Einfügeblock: legt Get-LanaSshBefund-20270101.ps1 an (nur neu, überschreibt nichts),
+# Einfügeblock: legt Get-LanaSshBefund-20270101-v2.ps1 an (nur neu, überschreibt nichts),
 # prüft die SHA-256-Prüfsumme und startet das Skript (nur lesend).
 # Den GESAMTEN Inhalt dieser Datei in PowerShell 7 einfügen. Funktioniert auch, wenn die
 # Konsole Zeile für Zeile ausführt (alles steht in einem einzigen Block & { ... }).
@@ -7,8 +7,8 @@
 & {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$Ziel = 'C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20270101.ps1'
-$Soll = 'fa9281d4b00d277c8fa9a44565347092be7770211b77015ba6aa4b91d3df22f1'
+$Ziel = 'C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20270101-v2.ps1'
+$Soll = '08f262773e47e71e15f0ef042f18dbe7a0f15fbfdf4d51a1207acf126fbe27df'
 $Inhalt = @'
 #Requires -Version 7
 <#
@@ -34,6 +34,11 @@ $Inhalt = @'
 
 .EXAMPLE
     pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20270101.ps1"
+    Startet die Skriptdatei aus dem Repository.
+
+.EXAMPLE
+    pwsh -NoProfile -File "C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaSshBefund-20270101-v2.ps1"
+    Startet die vom Einfügeblock angelegte Datei.
 #>
 [CmdletBinding()]
 param(
@@ -84,7 +89,18 @@ param(
     }
     function Read-SshConfig([string]$Datei) {
         $liste = [System.Collections.Generic.List[object]]::new(); $akt = $null
-        foreach ($l in [IO.File]::ReadAllLines($Datei)) {
+        try {
+            $info = Get-Item -LiteralPath $Datei -Force -ErrorAction Stop
+            if (([int]$info.Attributes -band $nachladen) -ne 0) {
+                Write-Befund 'NICHT AUSGEFÜHRT' 'SSH-Config ist ein Cloud-Platzhalter und wurde nicht gelesen.'
+                return $null
+            }
+            $zeilen = [IO.File]::ReadAllLines($Datei)
+        } catch {
+            Write-Befund 'NICHT AUSGEFÜHRT' 'SSH-Config konnte nicht gelesen werden.'
+            return $null
+        }
+        foreach ($l in $zeilen) {
             $m = [regex]::Match($l, '^\s*(Host|HostName|User|Port|ProxyJump|IdentityFile)(?:\s*=\s*|\s+)(.+?)\s*$', 'IgnoreCase')
             if (-not $m.Success) { continue }
             $k = $m.Groups[1].Value.ToLowerInvariant(); $w = $m.Groups[2].Value.Trim('"')
@@ -133,10 +149,11 @@ param(
     Write-Befund 'NUR LESEN' ("{0} config-Datei(en) unter einem .ssh-Ordner im ENV-Ordner." -f $kopien.Count)
 
     $Aliasse = [ordered]@{}
+    $kopienVollstaendig = $Erfassung -eq 'vollständig'
     foreach ($k in $kopien) {
         $rel = Hide-Pfad ([IO.Path]::GetRelativePath($EnvPfad, $k.FullName))
-        if (([int]$k.Attributes -band $nachladen) -ne 0) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: Cloud-Platzhalter, Inhalt nicht gelesen (würde nachgeladen)." -f $rel); continue }
-        try { $eintraege = Read-SshConfig $k.FullName } catch { Write-Befund 'FEHLGESCHLAGEN' ("{0}: nicht lesbar ({1})." -f $rel, $_.Exception.GetType().Name); continue }
+        $eintraege = Read-SshConfig $k.FullName
+        if ($null -eq $eintraege) { $kopienVollstaendig = $false; continue }
         Write-Host ('  {0}  ({1:yyyy-MM-dd HH:mm}, {2} Host-Einträge)' -f $rel, $k.LastWriteTime, $eintraege.Count) -ForegroundColor DarkGray
         foreach ($e in $eintraege) {
             $schluessel = '{0}|{1}|{2}|{3}|{4}|{5}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $e.IdentityFile
@@ -145,7 +162,8 @@ param(
         }
     }
     if ($Aliasse.Count -eq 0) {
-        Write-Befund 'FEHLT' 'Keine Host-Einträge in den Kopien gefunden.'
+        if ($kopienVollstaendig) { Write-Befund 'FEHLT' 'Keine Host-Einträge in den Kopien gefunden.' }
+        else { Write-Befund 'NICHT AUSGEFÜHRT' 'Host-Einträge der Kopien nicht vollständig geprüft.' }
     } else {
         Write-Host ''
         Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f 'Host', 'HostName', 'User', 'Port', 'ProxyJump', 'Kopien', 'IdentityFile (Existenz heute)') -ForegroundColor DarkGray
@@ -179,10 +197,17 @@ param(
         foreach ($n in ($JeAlias.Keys | Sort-Object)) { if ($JeAlias[$n].Count -gt 1) { Write-Befund 'WIDERSPRUCH' ("Alias {0} hat in den Kopien {1} verschiedene Zieldefinitionen." -f $n, $JeAlias[$n].Count) } }
         $projektCfg = Join-Path (Join-Path $ProjektStamm '.ssh') 'config'
         $projektHosts = @()
-        if ((Test-Path -LiteralPath $projektCfg -PathType Leaf) -and (([int](Get-Item -LiteralPath $projektCfg -Force).Attributes -band $nachladen) -eq 0)) { $projektHosts = @((Read-SshConfig $projektCfg) | ForEach-Object { $_.Host -split '\s+' }) }
+        $projektCfgGelesen = $true
+        if (Test-Path -LiteralPath $projektCfg -PathType Leaf) {
+            $projektEintraege = Read-SshConfig $projektCfg
+            if ($null -eq $projektEintraege) { $projektCfgGelesen = $false }
+            else { $projektHosts = @($projektEintraege | ForEach-Object { $_.Host -split '\s+' }) }
+        }
         $nurKopie = @($hostNamen | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ -notmatch '[*?]' -and $_ -notin $projektHosts } | Sort-Object -Unique)
-        if ($nurKopie.Count) { Write-Befund 'FEHLT' ("Nur in Kopien, nicht in der Projekt-Config: {0}" -f ($nurKopie -join ', ')) }
-        else { Write-Befund 'OK' 'Alle Aliasse der Kopien stehen auch in der Projekt-Config.' }
+        if (-not $projektCfgGelesen) { Write-Befund 'NICHT AUSGEFÜHRT' 'Aliasse konnten nicht mit der Projekt-Config verglichen werden.' }
+        elseif ($nurKopie.Count) { Write-Befund 'FEHLT' ("Nur in Kopien, nicht in der Projekt-Config: {0}" -f ($nurKopie -join ', ')) }
+        elseif ($kopienVollstaendig) { Write-Befund 'OK' 'Alle Aliasse der Kopien stehen auch in der Projekt-Config.' }
+        else { Write-Befund 'NICHT AUSGEFÜHRT' 'Aliasse der Kopien nicht vollständig geprüft.' }
     }
 
     # ---------------------------------------------------------------------------------
