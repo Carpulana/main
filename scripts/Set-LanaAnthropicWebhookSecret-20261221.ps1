@@ -36,11 +36,20 @@
     '=== 1 · Ist-Zustand (nur Namen)'
     if (-not (Test-Path -LiteralPath $EnvDir -PathType Container)) { 'BLOCKED: ENV-Ordner fehlt: {0}. Nichts geändert.' -f $EnvDir; return }
     if (-not (Test-Path -LiteralPath $Datei -PathType Leaf)) { 'BLOCKED: {0} fehlt. Wird nicht neu angelegt. Nichts geändert.' -f $Datei; return }
+    # Vor jedem Lesen: keine Reparse-Punkte und keine Cloud-Platzhalter (Offline, RecallOnOpen, RecallOnDataAccess),
+    # sonst würde das Öffnen Inhalte nachladen oder einer Verknüpfung folgen. Dann auch kein Apply.
+    $gesperrt = 0x400 -bor 0x1000 -bor 0x40000 -bor 0x400000
+    $envDateien = @(Get-ChildItem -LiteralPath $EnvDir -Filter '*.env' -File -Force)
+    $unsicher = @(@(Get-Item -LiteralPath $EnvDir -Force) + $envDateien | Where-Object { ([int]$_.Attributes -band $gesperrt) -ne 0 })
+    if ($unsicher.Count) {
+        'BLOCKED: {0} Eintrag/Einträge im ENV-Ordner sind Reparse-Punkt oder Cloud-Platzhalter, nichts gelesen, nichts geändert: {1}' -f $unsicher.Count, (($unsicher | ForEach-Object { $_.Name }) -join ', ')
+        return
+    }
     $vorher = & $namen $Datei
     $treffer = @($vorher | Where-Object { $_.Name -eq $Name })
     '  {0}: {1} Variablen, zuletzt geändert {2:yyyy-MM-dd HH:mm}' -f $Datei, $vorher.Count, (Get-Item -LiteralPath $Datei).LastWriteTime
     '  {0} vorhanden: {1}' -f $Name, $(if ($treffer.Count) { 'ja, Zeile ' + (($treffer | ForEach-Object { $_.Zeile }) -join ', ') } else { 'nein' })
-    $verwandt = foreach ($d in Get-ChildItem -LiteralPath $EnvDir -Filter '*.env' -File) {
+    $verwandt = foreach ($d in $envDateien) {
         foreach ($v in (& $namen $d.FullName)) {
             if ($v.Name -match '(?i)webhook|signing' -and ($v.Name -match '(?i)anthropic|claude|signing' -or $d.Name -match '(?i)anthropic|claude')) { '{0} ({1})' -f $v.Name, $d.Name }
         }

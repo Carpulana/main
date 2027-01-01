@@ -75,12 +75,32 @@ param(
         if (@($d | Where-Object Name -eq 'config').Count -eq 0) { Write-Befund 'FEHLT' "$Ordner\config fehlt." }
         if (@($d | Where-Object Name -eq 'known_hosts').Count -eq 0) { Write-Befund 'FEHLT' "$Ordner\known_hosts fehlt (StrictHostKeyChecking=yes schlägt dann fehl)." }
     }
+    function Split-SshArgumente([string]$Text) {
+        # Zerlegt den Wert einer SSH-Direktive wie OpenSSH: Leerzeichen trennen, "..." fasst zusammen,
+        # ein unquotiertes # am Anfang eines Arguments beginnt einen Kommentar.
+        $teile = [System.Collections.Generic.List[string]]::new()
+        $sb = $null; $inQ = $false
+        foreach ($c in $Text.ToCharArray()) {
+            if ($inQ) { if ($c -eq '"') { $inQ = $false } else { [void]$sb.Append($c) }; continue }
+            if ([char]::IsWhiteSpace($c)) { if ($null -ne $sb) { $teile.Add($sb.ToString()); $sb = $null }; continue }
+            if ($c -eq '#' -and $null -eq $sb) { break }
+            if ($null -eq $sb) { $sb = [System.Text.StringBuilder]::new() }
+            if ($c -eq '"') { $inQ = $true } else { [void]$sb.Append($c) }
+        }
+        if ($null -ne $sb) { $teile.Add($sb.ToString()) }
+        return , $teile
+    }
     function Read-SshConfig([string]$Datei) {
+        # Liefert die Host-Blöcke in Dateireihenfolge oder $null, wenn die Datei nicht vollständig auswertbar ist.
         $liste = [System.Collections.Generic.List[object]]::new(); $akt = $null
         try {
             $info = Get-Item -LiteralPath $Datei -Force -ErrorAction Stop
             if (([int]$info.Attributes -band $nachladen) -ne 0) {
                 Write-Befund 'NICHT AUSGEFÜHRT' 'SSH-Config ist ein Cloud-Platzhalter und wurde nicht gelesen.'
+                return $null
+            }
+            if (([int]$info.Attributes -band 0x400) -ne 0) {
+                Write-Befund 'NICHT AUSGEFÜHRT' 'SSH-Config ist ein Reparse-Punkt (Verknüpfung) und wurde nicht gelesen.'
                 return $null
             }
             $zeilen = [IO.File]::ReadAllLines($Datei)
@@ -89,24 +109,58 @@ param(
             return $null
         }
         foreach ($l in $zeilen) {
-            $m = [regex]::Match($l, '^\s*(Host|HostName|User|Port|ProxyJump|IdentityFile)(?:\s*=\s*|\s+)(.+?)\s*$', 'IgnoreCase')
+            $m = [regex]::Match($l, '^\s*([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$')
             if (-not $m.Success) { continue }
-            $k = $m.Groups[1].Value.ToLowerInvariant(); $w = $m.Groups[2].Value.Trim('"')
+            $k = $m.Groups[1].Value.ToLowerInvariant()
+            if ($k -in 'include', 'match') {
+                # Match/Include verändern, welche Angaben für einen Alias gelten. Nicht nachgebildet: Datei nicht auswerten.
+                Write-Befund 'NICHT AUSGEFÜHRT' ("SSH-Config enthält {0}; Host-Angaben dieser Datei nicht ausgewertet." -f $m.Groups[1].Value)
+                return $null
+            }
+            if ($k -notin 'host', 'hostname', 'user', 'port', 'proxyjump', 'identityfile') { continue }
+            $args_ = Split-SshArgumente $m.Groups[2].Value
+            if ($args_.Count -eq 0) { continue }
             if ($k -eq 'host') {
-                $akt = [pscustomobject]@{ Host = $w; HostName = ''; User = ''; Port = ''; ProxyJump = ''; IdentityFile = '' }
+                $akt = [pscustomobject]@{ Muster = @($args_); HostName = ''; User = ''; Port = ''; ProxyJump = ''; IdentityFile = [System.Collections.Generic.List[string]]::new() }
                 $liste.Add($akt)
                 continue
             }
             if (-not $akt) { continue }
+            $w = $args_[0]
             switch ($k) {
-                'hostname' { $akt.HostName = $w }
-                'user' { $akt.User = $w }
-                'port' { $akt.Port = $w }
-                'proxyjump' { $akt.ProxyJump = $w }
-                'identityfile' { if (-not $akt.IdentityFile) { $akt.IdentityFile = $w } }
+                'hostname' { if (-not $akt.HostName) { $akt.HostName = $w } }
+                'user' { if (-not $akt.User) { $akt.User = $w } }
+                'port' { if (-not $akt.Port) { $akt.Port = $w } }
+                'proxyjump' { if (-not $akt.ProxyJump) { $akt.ProxyJump = $w } }
+                'identityfile' { if (-not $akt.IdentityFile.Contains($w)) { $akt.IdentityFile.Add($w) } }
             }
         }
         return , $liste
+    }
+    function Test-HostMuster([string[]]$Muster, [string]$Alias) {
+        # OpenSSH-Host-Abgleich: ein !Muster schließt aus, sonst genügt ein passendes Muster (* und ?).
+        $treffer = $false
+        foreach ($p in $Muster) {
+            $neg = $p.StartsWith('!'); $q = if ($neg) { $p.Substring(1) } else { $p }
+            $wc = [System.Management.Automation.WildcardPattern]::new([System.Management.Automation.WildcardPattern]::Escape($q).Replace('`*', '*').Replace('`?', '?'), 'IgnoreCase')
+            if ($wc.IsMatch($Alias)) { if ($neg) { return $false }; $treffer = $true }
+        }
+        return $treffer
+    }
+    function Get-WirksamJeAlias($Bloecke) {
+        # Je konkretem Alias die wirksamen Angaben einer Datei: passende Blöcke in Dateireihenfolge, erster Wert gewinnt,
+        # IdentityFile sammelt alle Einträge (wie OpenSSH).
+        $namen = [System.Collections.Generic.List[string]]::new()
+        foreach ($b in $Bloecke) { foreach ($p in $b.Muster) { if ($p -notmatch '[*?!]' -and -not $namen.Contains($p)) { $namen.Add($p) } } }
+        foreach ($n in $namen) {
+            $e = [pscustomobject]@{ Host = $n; HostName = ''; User = ''; Port = ''; ProxyJump = ''; IdentityFile = [System.Collections.Generic.List[string]]::new() }
+            foreach ($b in $Bloecke) {
+                if (-not (Test-HostMuster $b.Muster $n)) { continue }
+                foreach ($f in 'HostName', 'User', 'Port', 'ProxyJump') { if (-not $e.$f -and $b.$f) { $e.$f = $b.$f } }
+                foreach ($i in $b.IdentityFile) { if (-not $e.IdentityFile.Contains($i)) { $e.IdentityFile.Add($i) } }
+            }
+            $e
+        }
     }
 
     Write-Host ''
@@ -132,21 +186,31 @@ param(
         $EnumFehler = @()
         $alle = @(Get-ChildItem -LiteralPath $EnvPfad -File -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable EnumFehler)
         if ($EnumFehler.Count) { $Erfassung = '{0} Zugriffsfehler beim Auflisten' -f $EnumFehler.Count; Write-Befund 'FEHLGESCHLAGEN' ("ENV-Ordner nicht vollständig erfasst: {0}." -f $Erfassung) }
+        # Verzeichnis-Reparse-Punkte (Verknüpfungen, Cloud-Ordner) durchläuft Get-ChildItem nicht: ihre Teilbäume fehlen
+        # in $alle. Sie werden nur benannt, nicht geöffnet, und die Erfassung gilt dann als unvollständig.
+        $Ordner = @(Get-Item -LiteralPath $EnvPfad -Force) + @(Get-ChildItem -LiteralPath $EnvPfad -Directory -Recurse -Force -ErrorAction SilentlyContinue)
+        $reparseOrdner = @($Ordner | Where-Object { ([int]$_.Attributes -band 0x400) -ne 0 })
+        if ($reparseOrdner.Count) {
+            $Erfassung = '{0} Ordner als Reparse-Punkt nicht durchsucht' -f $reparseOrdner.Count
+            Write-Befund 'NICHT AUSGEFÜHRT' ("ENV-Ordner nicht vollständig erfasst: {0}." -f $Erfassung)
+            foreach ($o in $reparseOrdner) { Write-Host ('                  {0}' -f (Hide-Pfad ([IO.Path]::GetRelativePath($EnvPfad, $o.FullName)))) }
+        }
     }
     $kopien = @($alle | Where-Object { $_.FullName -match '[\\/]\.ssh[\\/]' -and $_.Name -match '^config' } | Sort-Object LastWriteTime -Descending)
     Write-Befund 'NUR LESEN' ("{0} config-Datei(en) unter einem .ssh-Ordner im ENV-Ordner." -f $kopien.Count)
 
-    $Aliasse = [ordered]@{}
+    # Schlüssel: Alias und wirksame Angaben. Groß-/Kleinschreibung zählt (User Lana ≠ User lana), daher ordinal.
+    $Aliasse = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
     $kopienVollstaendig = $Erfassung -eq 'vollständig'
     foreach ($k in $kopien) {
         $rel = Hide-Pfad ([IO.Path]::GetRelativePath($EnvPfad, $k.FullName))
         $eintraege = Read-SshConfig $k.FullName
         if ($null -eq $eintraege) { $kopienVollstaendig = $false; continue }
-        Write-Host ('  {0}  ({1:yyyy-MM-dd HH:mm}, {2} Host-Einträge)' -f $rel, $k.LastWriteTime, $eintraege.Count) -ForegroundColor DarkGray
-        foreach ($e in $eintraege) {
-            $schluessel = '{0}|{1}|{2}|{3}|{4}|{5}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $e.IdentityFile
+        Write-Host ('  {0}  ({1:yyyy-MM-dd HH:mm}, {2} Host-Blöcke)' -f $rel, $k.LastWriteTime, $eintraege.Count) -ForegroundColor DarkGray
+        foreach ($e in @(Get-WirksamJeAlias $eintraege)) {
+            $schluessel = '{0}|{1}|{2}|{3}|{4}|{5}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, ($e.IdentityFile -join ';')
             if (-not $Aliasse.Contains($schluessel)) { $Aliasse[$schluessel] = [pscustomobject]@{ E = $e; Kopien = [System.Collections.Generic.List[string]]::new() } }
-            $Aliasse[$schluessel].Kopien.Add($rel)
+            if (-not $Aliasse[$schluessel].Kopien.Contains($rel)) { $Aliasse[$schluessel].Kopien.Add($rel) }
         }
     }
     if ($Aliasse.Count -eq 0) {
@@ -154,44 +218,44 @@ param(
         else { Write-Befund 'NICHT AUSGEFÜHRT' 'Host-Einträge der Kopien nicht vollständig geprüft.' }
     } else {
         Write-Host ''
-        Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f 'Host', 'HostName', 'User', 'Port', 'ProxyJump', 'Kopien', 'IdentityFile (Existenz heute)') -ForegroundColor DarkGray
+        Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5}' -f 'Host', 'HostName', 'User', 'Port', 'ProxyJump', 'IdentityFile (Existenz heute)') -ForegroundColor DarkGray
+        $stammVoll = [IO.Path]::GetFullPath($ProjektStamm).TrimEnd('\') + '\'
         foreach ($a in $Aliasse.Values) {
             $e = $a.E
-            $idTxt = '-'
-            if ($e.IdentityFile) {
-                $pfad = ($e.IdentityFile -replace '^~', $HOME -replace '%d', $HOME) -replace '/', '\'
+            $ids = foreach ($id in $e.IdentityFile) {
+                $pfad = ($id -replace '^~', $HOME -replace '%d', $HOME) -replace '/', '\'
                 $imProjekt = $false
                 try {
                     $voll = [IO.Path]::GetFullPath($pfad)
-                    $stammVoll = [IO.Path]::GetFullPath($ProjektStamm).TrimEnd('\') + '\'
                     $imProjekt = $voll.StartsWith($stammVoll, [StringComparison]::OrdinalIgnoreCase)
                     $pfad = $voll
                 } catch { $imProjekt = $false }
                 $da = $imProjekt -and (Test-Path -LiteralPath $pfad -PathType Leaf)
-                $idTxt = '{0} ({1})' -f (Hide-Pfad $e.IdentityFile), $(if (-not $imProjekt) { 'außerhalb Projekt, nicht geprüft' } elseif ($da) { 'vorhanden' } else { 'FEHLT' })
+                '{0} ({1})' -f (Hide-Pfad $id), $(if (-not $imProjekt) { 'außerhalb Projekt, nicht geprüft' } elseif ($da) { 'vorhanden' } else { 'FEHLT' })
             }
-            Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5,-6} {6}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $a.Kopien.Count, $idTxt)
+            $idTxt = if (@($ids).Count) { @($ids) -join ' ; ' } else { '-' }
+            Write-Host ('  {0,-28} {1,-26} {2,-12} {3,-5} {4,-14} {5}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump, $idTxt)
+            Write-Host ('  {0,-28} in: {1}' -f '', ($a.Kopien -join ', ')) -ForegroundColor DarkGray
         }
-        $hostNamen = @($Aliasse.Values | ForEach-Object { $_.E.Host })
-        # je einzelnem Alias die verschiedenen Zieldefinitionen zählen (Host-Zeilen können mehrere Aliasse tragen)
-        $JeAlias = @{}
+        # Je Alias die verschiedenen wirksamen Zieldefinitionen über die Kopien zählen (ordinal, case-sensitiv).
+        $JeAlias = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.HashSet[string]]]::new([StringComparer]::Ordinal)
         foreach ($a in $Aliasse.Values) {
-            $ziel = '{0}|{1}|{2}|{3}|{4}' -f $a.E.HostName, $a.E.User, $a.E.Port, $a.E.ProxyJump, $a.E.IdentityFile
-            foreach ($n in ($a.E.Host -split '\s+' | Where-Object { $_ -and $_ -notmatch '[*?]' })) {
-                if (-not $JeAlias.ContainsKey($n)) { $JeAlias[$n] = [System.Collections.Generic.HashSet[string]]::new() }
-                [void]$JeAlias[$n].Add($ziel)
-            }
+            $n = $a.E.Host
+            $ziel = '{0}|{1}|{2}|{3}|{4}' -f $a.E.HostName, $a.E.User, $a.E.Port, $a.E.ProxyJump, ($a.E.IdentityFile -join ';')
+            if (-not $JeAlias.ContainsKey($n)) { $JeAlias[$n] = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
+            [void]$JeAlias[$n].Add($ziel)
         }
-        foreach ($n in ($JeAlias.Keys | Sort-Object)) { if ($JeAlias[$n].Count -gt 1) { Write-Befund 'WIDERSPRUCH' ("Alias {0} hat in den Kopien {1} verschiedene Zieldefinitionen." -f $n, $JeAlias[$n].Count) } }
+        foreach ($n in ($JeAlias.Keys | Sort-Object)) { if ($JeAlias[$n].Count -gt 1) { Write-Befund 'WIDERSPRUCH' ("Alias {0} hat in den Kopien {1} verschiedene wirksame Zieldefinitionen." -f $n, $JeAlias[$n].Count) } }
+        $hostNamen = @($JeAlias.Keys)
         $projektCfg = Join-Path (Join-Path $ProjektStamm '.ssh') 'config'
         $projektHosts = @()
         $projektCfgGelesen = $true
         if (Test-Path -LiteralPath $projektCfg -PathType Leaf) {
             $projektEintraege = Read-SshConfig $projektCfg
             if ($null -eq $projektEintraege) { $projektCfgGelesen = $false }
-            else { $projektHosts = @($projektEintraege | ForEach-Object { $_.Host -split '\s+' }) }
+            else { $projektHosts = @(Get-WirksamJeAlias $projektEintraege | ForEach-Object { $_.Host }) }
         }
-        $nurKopie = @($hostNamen | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ -notmatch '[*?]' -and $_ -notin $projektHosts } | Sort-Object -Unique)
+        $nurKopie = @($hostNamen | Where-Object { $_ -cnotin $projektHosts } | Sort-Object -Unique)
         if (-not $projektCfgGelesen) { Write-Befund 'NICHT AUSGEFÜHRT' 'Aliasse konnten nicht mit der Projekt-Config verglichen werden.' }
         elseif ($nurKopie.Count) { Write-Befund 'FEHLT' ("Nur in Kopien, nicht in der Projekt-Config: {0}" -f ($nurKopie -join ', ')) }
         elseif ($kopienVollstaendig) { Write-Befund 'OK' 'Alle Aliasse der Kopien stehen auch in der Projekt-Config.' }

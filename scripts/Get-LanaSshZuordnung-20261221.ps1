@@ -17,7 +17,14 @@
     $AuchStandardConfig = $false
     $Cfg = [IO.Path]::Combine($Stamm, '.ssh', 'config')
     $KH  = [IO.Path]::Combine($Stamm, '.ssh', 'known_hosts')
-    $sshArg = if ($AuchStandardConfig) { @() } else { @('-F', $Cfg, '-o', "UserKnownHostsFile=`"$KH`"", '-o', 'IdentitiesOnly=yes') }   # known_hosts-Pfad hat Leerzeichen: für OpenSSH in Anführungszeichen
+    # known_hosts-Pfad hat Leerzeichen: für OpenSSH in Anführungszeichen. Keine globale known_hosts, keine Aktualisierung
+    # der known_hosts (auch nicht per IP), Hostschlüssel nur gegen die Projektdatei.
+    $sshArg = if ($AuchStandardConfig) { @() } else { @('-F', $Cfg, '-o', "UserKnownHostsFile=`"$KH`"", '-o', 'GlobalKnownHostsFile=none', '-o', 'IdentitiesOnly=yes') }
+    $sshArg += @('-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'CheckHostIP=no')
+    # Azure CLI liest Anmeldung und Konfiguration aus %USERPROFILE%\.azure, außer AZURE_CONFIG_DIR zeigt in den Projektordner.
+    # $AuchAzure = $true nur setzen, wenn du das ausdrücklich willst.
+    $AuchAzure = $false
+    $StammVoll = [IO.Path]::GetFullPath($Stamm).TrimEnd('\') + '\'
     if (-not $AuchStandardConfig) {
         '  Projekt-Config: {0} ({1}) · Projekt-known_hosts: {2} ({3})' -f $Cfg, $(if (Test-Path -LiteralPath $Cfg) { 'vorhanden' } else { 'FEHLT' }), $KH, $(if (Test-Path -LiteralPath $KH) { 'vorhanden' } else { 'FEHLT' })
     }
@@ -30,12 +37,13 @@ echo "HOST $(hostname) · eigene SSH-Sitzung kommt von ${SSH_CLIENT%% *}"
 echo "SSH-Sitzungen je Quelladresse:"
 ss -Htn state established '( sport = :22 )' 2>/dev/null | awk '{print $4}' | sed -E 's/:[0-9]+$//; s/^\[//; s/\]$//' | sort | uniq -c | sed -E 's/^ */  /'
 if [ -f "$HOME/.ssh/authorized_keys" ]; then
-  ssh-keygen -lf "$HOME/.ssh/authorized_keys" 2>/dev/null | awk '{c=""; for (i=3; i<NF; i++) c = c (c=="" ? "" : " ") $i; print "AK " $2 " " c}' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[E-MAIL]/g'
+  # Nur Fingerabdruck und Schlüsseltyp, keine Kommentare (können beliebigen Text enthalten).
+  ssh-keygen -lf "$HOME/.ssh/authorized_keys" 2>/dev/null | awk '{print "AK " $2 " " $NF}'
 fi
 for u in carpu-gateway-link.service lana-fleet-report.service lana-fleet-report.timer carpu-world.service; do
   [ "$(systemctl show "$u" -p LoadState --value 2>/dev/null)" = loaded ] || continue
   echo "DIENST $u: $(systemctl show "$u" -p ActiveState --value)/$(systemctl show "$u" -p SubState --value) · Ergebnis $(systemctl show "$u" -p Result --value) · Neustarts $(systemctl show "$u" -p NRestarts --value) · aktiv seit $(systemctl show "$u" -p ActiveEnterTimestamp --value)"
-  x=$(systemctl show "$u" -p ExecStart --value 2>/dev/null | sed -nE 's/.*path=([^ ;]*) ;.*/\1/p' | head -1)
+  x=$(systemctl show "$u" -p ExecStart --value 2>/dev/null | sed -nE 's/^\{ path=([^ ;]*) ;.*/\1/p' | head -1)
   [ -n "$x" ] && echo "  Startprogramm (ohne Argumente): $x" | cut -c1-200
   wd=$(systemctl show "$u" -p WorkingDirectory --value 2>/dev/null); [ -n "$wd" ] && echo "  Arbeitsordner: $wd"
   ef=$(systemctl show "$u" -p EnvironmentFiles --value 2>/dev/null | sed -E 's/ \(ignore_errors=[a-z]+\)//g'); [ -n "$ef" ] && echo "  ENV-Dateien (nur Pfad): $ef"
@@ -100,6 +108,15 @@ echo ENDE
         ''
         '=== 2 · {0}' -f $h
         $g = @(& ssh @sshArg -v -G $h 2>&1 | ForEach-Object { "$_" })
+        if (-not $AuchStandardConfig) {
+            # Ohne IdentityFile ergänzt OpenSSH Standardschlüssel aus dem Profil: dann nicht verbinden.
+            $ids = @($g | Where-Object { $_ -match '^(identityfile|certificatefile) ' } | ForEach-Object { ($_ -split ' ', 2)[1] })
+            $aussen = @($ids | Where-Object { $p = ($_ -replace '^~', $HOME) -replace '/', '\'; try { -not [IO.Path]::GetFullPath($p).StartsWith($StammVoll, [StringComparison]::OrdinalIgnoreCase) } catch { $true } })
+            if ($ids.Count -eq 0 -or $aussen.Count) {
+                '  NICHT AUSGEFÜHRT: wirksame Schlüsseldateien liegen (auch) außerhalb des Projektordners ({0} von {1}). IdentityFile in der Projekt-Config auf Projektpfade setzen.' -f $aussen.Count, $ids.Count
+                continue
+            }
+        }
         $wert = { param($k) (($g | Where-Object { $_ -like "$k *" } | Select-Object -First 1) -replace "^$k ", '') }
         $gelesen = @($g | Where-Object { $_ -match 'Reading configuration data' } | ForEach-Object { $_ -replace '^.*Reading configuration data\s*', '' } | Select-Object -Unique)
         $quelle  = @($g | Where-Object { $_ -match 'line \d+: Applying options for' } | ForEach-Object { $_ -replace '^debug\d?:\s*', '' } | Select-Object -Unique)
@@ -126,7 +143,7 @@ echo ENDE
         $fremd   = [System.Collections.Generic.List[string]]::new()
         foreach ($z in $ak) {
             $t = $z -split ' ', 3
-            if ($FP.ContainsKey($t[1])) { $bekannt.Add(($FP[$t[1]] -join '/')) } else { $fremd.Add($(if ($t.Count -ge 3 -and $t[2]) { $t[2] } else { 'ohne Kommentar' })) }
+            if ($FP.ContainsKey($t[1])) { $bekannt.Add(($FP[$t[1]] -join '/')) } else { $fremd.Add(('{0} {1}' -f $t[1], $(if ($t.Count -ge 3) { $t[2] } else { '' })).Trim()) }
         }
         $Freigabe[$h] = @($bekannt)
         '  Freigegebene Schlüssel: {0} · davon im Projekt-.ssh vorhanden: {1}' -f $ak.Count, $bekannt.Count
@@ -143,7 +160,10 @@ echo ENDE
 
     ''
     '=== 4 · Azure'
-    if (Get-Command az -ErrorAction SilentlyContinue) {
+    $azInProjekt = $env:AZURE_CONFIG_DIR -and $(try { [IO.Path]::GetFullPath($env:AZURE_CONFIG_DIR).StartsWith($StammVoll, [StringComparison]::OrdinalIgnoreCase) } catch { $false })
+    if (-not ($AuchAzure -or $azInProjekt)) {
+        '  NICHT AUSGEFÜHRT: az liest aus dem Benutzerprofil (Regel: nur Projektordner). $AuchAzure = $true oder AZURE_CONFIG_DIR im Projektordner setzen.'
+    } elseif (Get-Command az -ErrorAction SilentlyContinue) {
         $st = az provider show -n Microsoft.Compute --query registrationState -o tsv --only-show-errors 2>$null
         '  Microsoft.Compute-Provider: {0}' -f $(if ($st) { $st } else { 'nicht lesbar (Anmeldung prüfen)' })
     } else { '  az nicht gefunden' }

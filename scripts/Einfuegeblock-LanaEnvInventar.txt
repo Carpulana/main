@@ -8,7 +8,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Ziel = 'C:\Carpuncle Cloud\Lana KI\scripts\Get-LanaEnvInventar-20270101.ps1'
-$Soll = 'd0bd2b517b5a0a06074738ed113ef1d039621b394c5cb734d159c0212ead416b'
+$Soll = '54761d9175dd37784cc99fc6120c10f6b2b5ac48d420382e995321d0c512bbbc'
 $Inhalt = @'
 #Requires -Version 7
 <#
@@ -286,23 +286,50 @@ try {
 Write-Abschnitt 'TEIL D – SSH-Aliasse aus .ssh\config (nur Alias, HostName, User, Port)'
 $ProjektSshConfig = Join-Path (Join-Path $ProjektStamm '.ssh') 'config'
 $ProjektAliasse = @()
+$ProjektConfigSicher = $false   # erst wahr, wenn die Projekt-Config ohne Include/Match vollständig gelesen wurde
+function Split-SshArgumente([string]$Text) {
+    # Wie OpenSSH: Leerzeichen trennen, "..." fasst zusammen, unquotiertes # am Argumentanfang beginnt einen Kommentar.
+    $teile = [System.Collections.Generic.List[string]]::new()
+    $sb = $null; $inQ = $false
+    foreach ($c in $Text.ToCharArray()) {
+        if ($inQ) { if ($c -eq '"') { $inQ = $false } else { [void]$sb.Append($c) }; continue }
+        if ([char]::IsWhiteSpace($c)) { if ($null -ne $sb) { $teile.Add($sb.ToString()); $sb = $null }; continue }
+        if ($c -eq '#' -and $null -eq $sb) { break }
+        if ($null -eq $sb) { $sb = [System.Text.StringBuilder]::new() }
+        if ($c -eq '"') { $inQ = $true } else { [void]$sb.Append($c) }
+    }
+    if ($null -ne $sb) { $teile.Add($sb.ToString()) }
+    return , $teile
+}
 foreach ($cfg in @($ProjektSshConfig)) {   # Regel 21.12.2026: nur Projektordner, kein Benutzerprofil
     if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) { Write-Befund 'FEHLT' "$cfg nicht vorhanden."; continue }
     Write-Host ''
     Write-Host $cfg -ForegroundColor White
-    $eintraege = [System.Collections.Generic.List[object]]::new(); $akt = $null
+    $attr = [int](Get-Item -LiteralPath $cfg -Force).Attributes
+    if (($attr -band (0x400 -bor 0x1000 -bor 0x40000 -bor 0x400000)) -ne 0) { Write-Befund 'NICHT AUSGEFÜHRT' 'Projekt-Config ist Reparse-Punkt oder Cloud-Platzhalter, nicht gelesen.'; continue }
+    $eintraege = [System.Collections.Generic.List[object]]::new(); $akt = $null; $sonder = [System.Collections.Generic.List[string]]::new()
     foreach ($l in [IO.File]::ReadAllLines($cfg)) {
-        $m = [regex]::Match($l, '^\s*(Host|HostName|User|Port|Include|ProxyJump)\s+(.+?)\s*$', 'IgnoreCase')
+        $m = [regex]::Match($l, '^\s*([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$')
         if (-not $m.Success) { continue }
-        $k = $m.Groups[1].Value.ToLowerInvariant(); $w = $m.Groups[2].Value
-        if ($k -eq 'host') { $akt = [pscustomobject]@{ Host = $w; HostName = ''; User = ''; Port = ''; ProxyJump = '' }; $eintraege.Add($akt) }
-        elseif ($k -eq 'include') { Write-Host "  Include $w" -ForegroundColor DarkGray }
-        elseif ($akt) { switch ($k) { 'hostname' { $akt.HostName = $w } 'user' { $akt.User = $w } 'port' { $akt.Port = $w } 'proxyjump' { $akt.ProxyJump = $w } } }
+        $k = $m.Groups[1].Value.ToLowerInvariant()
+        if ($k -in 'include', 'match') { $sonder.Add($m.Groups[1].Value); continue }
+        if ($k -notin 'host', 'hostname', 'user', 'port', 'proxyjump') { continue }
+        $a = Split-SshArgumente $m.Groups[2].Value
+        if ($a.Count -eq 0) { continue }
+        if ($k -eq 'host') { $akt = [pscustomobject]@{ Host = ($a -join ' '); Muster = @($a); HostName = ''; User = ''; Port = ''; ProxyJump = '' }; $eintraege.Add($akt) }
+        elseif ($akt) { switch ($k) { 'hostname' { if (-not $akt.HostName) { $akt.HostName = $a[0] } } 'user' { if (-not $akt.User) { $akt.User = $a[0] } } 'port' { if (-not $akt.Port) { $akt.Port = $a[0] } } 'proxyjump' { if (-not $akt.ProxyJump) { $akt.ProxyJump = $a[0] } } } }
+    }
+    if ($sonder.Count) {
+        # Relative Include-Pfade löst OpenSSH unter ~/.ssh auf (Benutzerprofil), Match ändert die Zuordnung: nicht nachgebildet.
+        Write-Befund 'NICHT AUSGEFÜHRT' ("Projekt-Config enthält {0}; Teil C verbindet deshalb nicht." -f (($sonder | Sort-Object -Unique) -join ', '))
     }
     if ($eintraege.Count -eq 0) { Write-Befund 'FEHLT' 'Keine Host-Einträge.'; continue }
     Write-Host ('  {0,-34} {1,-28} {2,-12} {3,-5} {4}' -f 'Host', 'HostName', 'User', 'Port', 'ProxyJump') -ForegroundColor DarkGray
     foreach ($e in $eintraege) { Write-Host ('  {0,-34} {1,-28} {2,-12} {3,-5} {4}' -f $e.Host, $e.HostName, $e.User, $e.Port, $e.ProxyJump) }
-    if ($cfg -eq $ProjektSshConfig) { $ProjektAliasse = @($eintraege | ForEach-Object { $_.Host -split '\s+' } | Where-Object { $_ -notmatch '[*?]' }) }
+    if ($cfg -eq $ProjektSshConfig) {
+        $ProjektAliasse = @($eintraege | ForEach-Object { $_.Muster } | Where-Object { $_ -notmatch '[*?!]' } | Sort-Object -Unique)
+        $ProjektConfigSicher = $sonder.Count -eq 0
+    }
 }
 
 # =====================================================================================
@@ -355,10 +382,20 @@ if ($OhneSsh) {
             Write-Host ''
             Write-Host "--- $alias" -ForegroundColor White
             # Regel 21.12.2026: nur Projekt-Config und Projekt-known_hosts; Aliasse außerhalb der Projekt-Config werden nicht verbunden.
+            if (-not $ProjektConfigSicher) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: Projekt-Config nicht vollständig auswertbar (siehe Teil D), nicht verbunden." -f $alias); continue }
             if ($ProjektAliasse -notcontains $alias) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: steht nicht in {1}, nicht verbunden." -f $alias, $ProjektSshConfig); continue }
             $ProjektKnownHosts = Join-Path (Join-Path $ProjektStamm '.ssh') 'known_hosts'
-            $cfgArg = @('-F', $ProjektSshConfig, '-o', "UserKnownHostsFile=`"$ProjektKnownHosts`"", '-o', 'IdentitiesOnly=yes')
-            $out = @(& ssh @cfgArg -n -T -o BatchMode=yes -o ConnectTimeout=$TimeoutSek -o StrictHostKeyChecking=yes $alias $befehl 2>&1 | ForEach-Object { "$_" })
+            # Nur Projektdateien: keine globale known_hosts, keine Aktualisierung der known_hosts, keine Standardschlüssel aus dem Profil.
+            $cfgArg = @('-F', $ProjektSshConfig, '-o', "UserKnownHostsFile=`"$ProjektKnownHosts`"", '-o', 'GlobalKnownHostsFile=none',
+                        '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'CheckHostIP=no', '-o', 'IdentitiesOnly=yes')
+            $ids = @(& ssh @cfgArg -G $alias 2>$null | Where-Object { $_ -match '^(identityfile|certificatefile) ' } | ForEach-Object { ($_ -split ' ', 2)[1] })
+            $stammVoll = [IO.Path]::GetFullPath($ProjektStamm).TrimEnd('\') + '\'
+            $aussen = @($ids | Where-Object {
+                $p = ($_ -replace '^~', $HOME) -replace '/', '\'
+                try { -not [IO.Path]::GetFullPath($p).StartsWith($stammVoll, [StringComparison]::OrdinalIgnoreCase) } catch { $true }
+            })
+            if ($ids.Count -eq 0 -or $aussen.Count) { Write-Befund 'NICHT AUSGEFÜHRT' ("{0}: wirksame Schlüsseldateien liegen (auch) außerhalb des Projektordners ({1} von {2}); IdentityFile in der Projekt-Config auf Projektpfade setzen. Nicht verbunden." -f $alias, $aussen.Count, $ids.Count); continue }
+            $out = @(& ssh @cfgArg -n -T -o BatchMode=yes -o ConnectTimeout=$TimeoutSek $alias $befehl 2>&1 | ForEach-Object { "$_" })
             if ($LASTEXITCODE -ne 0 -or -not ($out -contains 'ENDE')) {
                 $fehler = ($out | Where-Object { $_ -notmatch '^(VAR|ENVFILE|UNIT|UNITVAR|HOST|BENUTZER) ' } | Select-Object -First 2) -join ' | '
                 Write-Befund 'FEHLGESCHLAGEN' ("{0}: keine vollständige Antwort (Exit {1}). {2}" -f $alias, $LASTEXITCODE, $fehler)
