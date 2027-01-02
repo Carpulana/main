@@ -1,0 +1,18 @@
+PASS | T1 ops + access-Subject -> genau 1 Probe, TTL 90 Tage
+PASS | T2 Schwaerzung: keine E-Mail/Telefon/IBAN/Schluessel/JWT/Pfad/Query/Hash im Text
+PASS | T3 Kein Systemprompt, keine Modellantwort, kein Klartext-Subject in der Probe
+PASS | T4 Header game -> keine Probe
+PASS | T5 Header fehlt -> keine Probe
+PASS | T6 Subject nicht auf Positivliste -> keine Probe
+PASS | T7 Agenten-Praefix passt -> Probe mit sub_kind agent
+PASS | T8 Fremde Org mit aehnlichem Praefix -> keine Probe
+PASS | T9 ROUTE_SAMPLE_RATE fehlt -> aus
+PASS | T10 ROUTE_SAMPLE_RATE=0 (Not-Aus) -> keine Probe
+PASS | T11 KV-Fehler -> Antwort unveraendert 200
+PASS | T12 Antwort identisch zum alten Router (ops, game, ohne Header)
+PASS | T13 Ungueltiges Token -> 401 wie bisher, keine Probe
+PASS | T14 /health zeigt route_sampling ohne Inhalte, alte Felder unveraendert
+PASS | T15 Gleiche Anfrage -> gleicher Schluessel (Dedupe)
+PASS | T16 Ohne ctx (alter Aufrufweg) -> kein Absturz, keine Probe
+PASS | T17 Fehler-Strings der Provider werden auf Codes reduziert
+ERGEBNIS: 17/17 PASS

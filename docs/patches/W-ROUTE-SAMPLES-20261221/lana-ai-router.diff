@@ -1,0 +1,130 @@
+--- lana-ai-router/worker.js@9bb2fc3a
++++ lana-ai-router/worker.js@patch
+@@ -285,8 +285,104 @@
+   huggingface: callHuggingFace,
+   nvidia: callNvidia
+ };
++// W-ROUTE-SAMPLES-20261221: Opt-in-Proben fuer den Routing-Vorklassifikator (nur Betriebsgedaechtnis).
++// Standard: aus. Probe nur bei Header x-lana-sample-domain: ops UND sub auf ROUTE_SAMPLE_SUBJECTS.
++var SAMPLE_PREFIX = "rs:v1:";
++var SAMPLE_MAX_CHARS = 2e3;
++var SAMPLE_HEADER = "x-lana-sample-domain";
++var REDACTIONS = [
++  [/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, "[REDACTED_KEY]"],
++  [/\bbearer\s+[A-Za-z0-9._~+\/=-]+/gi, "[REDACTED_TOKEN]"],
++  [/\b(api[_-]?key|secret|password|passwort|kennwort|token)(\s*[:=]\s*)\S+/gi, "$1$2[REDACTED]"],
++  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[REDACTED_JWT]"],
++  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL]"],
++  [/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b/g, "[IBAN]"],
++  [/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, "$1?[QUERY]"],
++  [/(?:\+|\b00)\d{1,3}[ \/-]?\(?\d{2,5}\)?[ \/-]?\d{3,}(?:[ \/-]?\d{1,6})?\b/g, "[PHONE]"],
++  [/\b0\d{2,5}[ \/-]?\d{4,10}\b/g, "[PHONE]"],
++  [/\b[A-Fa-f0-9]{32,}\b/g, "[REDACTED_HEX]"],
++  [/(?=[A-Za-z0-9+\/_-]*\d)(?=[A-Za-z0-9+\/_-]*[A-Za-z])[A-Za-z0-9+\/_-]{40,}={0,2}/g, "[REDACTED_B64]"],
++  [/[A-Za-z]:\\(?:[^\\\r\n"'<>|]+\\)*?(?:env|\.ssh)\\[^\s"'<>|]*/gi, "[LOCAL_SECRET_PATH]"],
++  [/(?:~|\/[^\s\/]+)*\/\.ssh\/[^\s"']*/g, "[LOCAL_SECRET_PATH]"]
++];
++function redactText(t) {
++  let r = String(t);
++  for (const [re, rep] of REDACTIONS) r = r.replace(re, rep);
++  return r;
++}
++__name(redactText, "redactText");
++async function sha256Hex(s) {
++  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
++  return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, "0")).join("");
++}
++__name(sha256Hex, "sha256Hex");
++function sampleSubjects(env) {
++  return String(env.ROUTE_SAMPLE_SUBJECTS || "").split(",").map((s) => s.trim()).filter(Boolean);
++}
++__name(sampleSubjects, "sampleSubjects");
++function sampleRate(env) {
++  const r = Number(env.ROUTE_SAMPLE_RATE);
++  return Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0;
++}
++__name(sampleRate, "sampleRate");
++function sampleTtlDays(env) {
++  const d = Number(env.ROUTE_SAMPLE_TTL_DAYS);
++  return Number.isFinite(d) && d >= 1 ? Math.min(365, Math.floor(d)) : 90;
++}
++__name(sampleTtlDays, "sampleTtlDays");
++function shouldSample(request, env, sub) {
++  if ((request.headers.get(SAMPLE_HEADER) || "").trim().toLowerCase() !== "ops") return false;
++  if (!env.USAGE_KV || !sub) return false;
++  const rate = sampleRate(env);
++  if (!(rate > 0)) return false;
++  const ok = sampleSubjects(env).some((e) => e.endsWith("*") ? sub.startsWith(e.slice(0, -1)) : sub === e);
++  if (!ok) return false;
++  return rate >= 1 || Math.random() < rate;
++}
++__name(shouldSample, "shouldSample");
++function lastUserText(messages) {
++  for (let i = messages.length - 1; i >= 0; i--) {
++    const m = messages[i];
++    if (!m || m.role !== "user") continue;
++    if (typeof m.content === "string") return m.content;
++    if (Array.isArray(m.content)) return m.content.filter((p) => p && p.type === "text" && typeof p.text === "string").map((p) => p.text).join("\n");
++    return "";
++  }
++  return "";
++}
++__name(lastUserText, "lastUserText");
++async function writeRouteSample(env, sub, body, resultPayload, outcome, startedAt) {
++  const raw = lastUserText(body.messages);
++  if (!raw.trim()) return;
++  const redacted = redactText(raw);
++  const now = /* @__PURE__ */ new Date();
++  const key = SAMPLE_PREFIX + now.toISOString().slice(0, 10) + ":" + (await sha256Hex(sub + "\n" + raw)).slice(0, 32);
++  const value = {
++    v: 1,
++    ts: now.toISOString(),
++    sub_kind: sub.startsWith("access:") ? "access" : sub.startsWith("wimse://") ? "agent" : "other",
++    sub_hash: (await sha256Hex("sub:" + sub)).slice(0, 16),
++    text: redacted.slice(0, SAMPLE_MAX_CHARS),
++    truncated: redacted.length > SAMPLE_MAX_CHARS,
++    redacted: redacted !== raw,
++    n_messages: body.messages.length,
++    has_system: body.messages.some((m) => m && m.role === "system"),
++    max_tokens: typeof body.max_tokens === "number" ? body.max_tokens : null,
++    prefer: typeof body.prefer === "string" ? body.prefer : null,
++    provider: outcome ? outcome.provider : null,
++    model: outcome ? outcome.model : null,
++    ok: !!outcome,
++    attempts: (resultPayload.attempts || []).map((a) => ({ provider: a.provider, ok: !!a.ok, error: a.error == null ? null : /^[a-z0-9_]{1,64}$/.test(String(a.error)) ? String(a.error) : "provider_error" })),
++    prompt_tokens: outcome && outcome.usage ? outcome.usage.prompt_tokens : null,
++    completion_tokens: outcome && outcome.usage ? outcome.usage.completion_tokens : null,
++    latency_ms: Date.now() - startedAt
++  };
++  await env.USAGE_KV.put(key, JSON.stringify(value), { expirationTtl: sampleTtlDays(env) * 86400 });
++}
++__name(writeRouteSample, "writeRouteSample");
+ var worker_default = {
+-  async fetch(request, env) {
++  async fetch(request, env, ctx) {
++    const startedAt = Date.now();
+     const url = new URL(request.url);
+     if (request.method === "GET" && url.pathname === "/health") {
+       return json({
+@@ -294,7 +390,8 @@
+         service: "lana-ai-router",
+         providers_active: DEFAULT_PROVIDER_ORDER,
+         providers_disabled: Object.keys(PROVIDER_BUDGETS).filter((p) => !(PROVIDER_BUDGETS[p] > 0)),
+-        provider_budgets: PROVIDER_BUDGETS
++        provider_budgets: PROVIDER_BUDGETS,
++        route_sampling: { enabled: !!env.USAGE_KV && sampleRate(env) > 0 && sampleSubjects(env).length > 0, rate: sampleRate(env), subjects_count: sampleSubjects(env).length, ttl_days: sampleTtlDays(env), header: SAMPLE_HEADER }
+       });
+     }
+     if (request.method !== "POST" || url.pathname !== "/route") return json({ error: "not_found" }, 404);
+@@ -368,6 +465,11 @@
+     if (effectiveIdemKey) {
+       await stub.fetch("https://usage.internal/idem-complete", { method: "POST", body: JSON.stringify({ idempotency_key: effectiveIdemKey, result: resultPayload }) });
+     }
++    const sampleSub = val.claims && (val.claims.sub || val.claims.actor) || "";
++    if (ctx && typeof ctx.waitUntil === "function" && shouldSample(request, env, sampleSub)) {
++      ctx.waitUntil(writeRouteSample(env, sampleSub, body, resultPayload, outcome, startedAt).catch(() => {
++      }));
++    }
+     return json(resultPayload, outcome ? 200 : 502);
+   }
+ };
